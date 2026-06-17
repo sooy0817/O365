@@ -1,21 +1,78 @@
-"""Calendar event schemas and data models"""
+"""Calendar schemas and Graph API payload builders"""
 
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Literal
+
+from pydantic import BaseModel, Field
+
+
+class Attendee(BaseModel):
+    email: str = Field(..., description="참석자 이메일 주소")
+    name: Optional[str] = Field(None, description="참석자 이름")
+    type: Literal["required", "optional", "resource"] = Field(
+        "required",
+        description="참석자 유형",
+    )
+
+
+class CreateEventRequest(BaseModel):
+    title: str
+    start: datetime
+    end: datetime
+    description: str = ""
+    attendees: list[Attendee] = Field(default_factory=list)
+    reminder_minutes: int | None = None
+
+
+class UpdateEventRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    start: Optional[datetime] = None
+    end: Optional[datetime] = None
+    attendees: Optional[list[Attendee]] = None
+    reminder_minutes: int | None = None
+
+
+class BulkCreateEventRequest(BaseModel):
+    events: list[CreateEventRequest]
+
+
+class CalendarFormResponse(BaseModel):
+    message: str
+    template: dict
+    example: dict
+
+
+def build_attendees_payload(attendees: list[Attendee] | None) -> list[dict]:
+    if not attendees:
+        return []
+
+    return [
+        {
+            "emailAddress": {
+                "address": attendee.email,
+                "name": attendee.name or attendee.email,
+            },
+            "type": attendee.type,
+        }
+        for attendee in attendees
+    ]
 
 
 def create_event_payload(
     subject: str,
     start: datetime,
     end: datetime,
-    content: str = "",
-    timezone: str = "Asia/Seoul"
-):
-    return {
+    description: str = "",
+    attendees: list[Attendee] | None = None,
+    reminder_minutes: int | None = None,
+    timezone: str = "Asia/Seoul",
+) -> dict:
+    payload = {
         "subject": subject,
         "body": {
             "contentType": "HTML",
-            "content": content,
+            "content": description,
         },
         "start": {
             "dateTime": start.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -26,3 +83,54 @@ def create_event_payload(
             "timeZone": timezone,
         },
     }
+
+    if attendees:
+        payload["attendees"] = build_attendees_payload(attendees)
+
+    if reminder_minutes is not None:
+        payload["isReminderOn"] = True
+        payload["reminderMinutesBeforeStart"] = reminder_minutes
+        
+    return payload
+
+
+def update_event_payload(
+    title: str | None = None,
+    description: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    attendees: list[Attendee] | None = None,
+    reminder_minutes: int | None = None,
+    timezone: str = "Asia/Seoul",
+) -> dict:
+    payload = {}
+
+    if title is not None:
+        payload["subject"] = title
+
+    if description is not None:
+        payload["body"] = {
+            "contentType": "HTML",
+            "content": description,
+        }
+
+    if start is not None:
+        payload["start"] = {
+            "dateTime": start.strftime("%Y-%m-%dT%H:%M:%S"),
+            "timeZone": timezone,
+        }
+
+    if end is not None:
+        payload["end"] = {
+            "dateTime": end.strftime("%Y-%m-%dT%H:%M:%S"),
+            "timeZone": timezone,
+        }
+
+    if attendees is not None:
+        payload["attendees"] = build_attendees_payload(attendees)
+
+    if reminder_minutes is not None:
+        payload["isReminderOn"] = True
+        payload["reminderMinutesBeforeStart"] = reminder_minutes
+
+    return payload
