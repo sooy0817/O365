@@ -7,7 +7,9 @@ from app.calendar.calendar_schema import (
     update_event_payload,
     build_attendees_payload
 )
-
+from app.todo.todo_service import TodoService
+from app.db.database import SessionLocal
+from app.db.repositories.calendar_todo_repository import CalendarTodoRepository
 
 class CalendarService:
     def __init__(self):
@@ -54,6 +56,7 @@ class CalendarService:
         description: str = "",
         attendees: list[Attendee] | None = None,
         reminder_minutes: int | None = None,
+        create_todo: bool = True,
 
     ):
         payload = create_event_payload(
@@ -69,8 +72,37 @@ class CalendarService:
         res = self.client.post("/me/events", json=payload)
         print("CREATE EVENT PAYLOAD:", payload)
         res.raise_for_status()
-        return res.json()
 
+        event = res.json()
+
+        if create_todo:
+            todo_service = TodoService()
+
+            task = todo_service.create_task(
+                title=title,
+                due_datetime=end,
+                description=description,
+                reminder_minutes=reminder_minutes,
+            )
+
+            db = SessionLocal()
+            try:
+                repo = CalendarTodoRepository(db)
+
+                repo.save_mapping(
+                    user_id=event["organizer"]["emailAddress"]["address"],
+                    calendar_event_id=event["id"],
+                    todo_list_id=task["_list_id"],
+                    todo_task_id=task["id"],
+                )
+            finally:
+                db.close()
+
+            event["_todo_task"] = task
+
+        return event
+
+        
     def update_event(
         self,
         event_id: str,

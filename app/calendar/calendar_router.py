@@ -48,6 +48,7 @@ def create_event(request: CreateEventRequest):
         description=request.description,
         attendees=request.attendees,
         reminder_minutes=request.reminder_minutes,
+        create_todo=request.create_todo,
     )
 
     return {"event": event}
@@ -90,6 +91,7 @@ def bulk_create_events(request: BulkCreateEventRequest):
             description=event_request.description,
             attendees=event_request.attendees,
             reminder_minutes=request.reminder_minutes,
+            create_todo=request.create_todo,
         )
         created_events.append(event)
 

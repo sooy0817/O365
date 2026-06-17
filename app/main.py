@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from app.calendar.calendar_router import router as calendar_router
+from app.todo.todo_router import router as todo_router
 
 app = FastAPI(
     title="O365 Calendar Assistant API",
@@ -12,7 +13,7 @@ app = FastAPI(
 )
 
 app.include_router(calendar_router)
-
+app.include_router(todo_router)
 
 @app.get("/")
 def health_check():

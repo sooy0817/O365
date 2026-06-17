@@ -22,6 +22,7 @@ class CreateEventRequest(BaseModel):
     description: str = ""
     attendees: list[Attendee] = Field(default_factory=list)
     reminder_minutes: int | None = None
+    create_todo: bool = True
 
 
 class UpdateEventRequest(BaseModel):
@@ -90,7 +91,7 @@ def create_event_payload(
     if reminder_minutes is not None:
         payload["isReminderOn"] = True
         payload["reminderMinutesBeforeStart"] = reminder_minutes
-        
+
     return payload
 
 
