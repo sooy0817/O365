@@ -6,7 +6,7 @@ app = FastAPI(
     version="0.1.0",
     servers=[
         {
-            "url": "https://5ba9-221-153-6-129.ngrok-free.app"
+            "url": "https://e783-221-153-6-129.ngrok-free.app"
         }
     ],
 )
