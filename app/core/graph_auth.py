@@ -9,7 +9,17 @@ class GraphAuth:
     def __init__(self):
         self.client_id = os.getenv("CLIENT_ID")
         self.authority = "https://login.microsoftonline.com/common"
-        self.scopes = ["User.Read", "Calendars.ReadWrite"]
+
+        self.scopes = [
+            "User.Read",
+            "Calendars.ReadWrite",
+            "Calendars.ReadWrite.Shared",
+            "Mail.Read",
+            "Mail.Send",
+            "Tasks.ReadWrite",
+            "Tasks.ReadWrite.Shared",
+        ]
+
         self.cache_file = "token_cache.bin"
 
         if not self.client_id:
@@ -19,14 +29,14 @@ class GraphAuth:
         cache = msal.SerializableTokenCache()
 
         if os.path.exists(self.cache_file):
-            with open(self.cache_file, "r") as f:
+            with open(self.cache_file, "r", encoding="utf-8") as f:
                 cache.deserialize(f.read())
 
         return cache
 
     def _save_cache(self, cache):
         if cache.has_state_changed:
-            with open(self.cache_file, "w") as f:
+            with open(self.cache_file, "w", encoding="utf-8") as f:
                 f.write(cache.serialize())
 
     def get_access_token(self):
@@ -43,19 +53,19 @@ class GraphAuth:
 
         if accounts:
             result = app.acquire_token_silent(
-                self.scopes,
+                scopes=self.scopes,
                 account=accounts[0],
             )
 
         if not result:
             result = app.acquire_token_interactive(
                 scopes=self.scopes,
-                redirect_uri="http://localhost",
+                port=8400,
             )
 
         self._save_cache(cache)
 
-        if "access_token" not in result:
-            raise RuntimeError(result)
+        if not result or "access_token" not in result:
+            raise RuntimeError(f"토큰 발급 실패: {result}")
 
         return result["access_token"]
