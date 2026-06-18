@@ -102,7 +102,7 @@ class CalendarService:
 
         return event
 
-        
+
     def update_event(
         self,
         event_id: str,
@@ -169,7 +169,7 @@ class CalendarService:
                 "title": "AI 2차 회의",
                 "start": "2026-06-18 15:00",
                 "end": "2026-06-18 16:00",
-                "attendees": ["cloud@datasolution.pro"],
+                "attendees": ["abc@datasolution.pro"],
                 "description": "AI 프로젝트 진행 회의",
             },
         }

@@ -90,8 +90,8 @@ def bulk_create_events(request: BulkCreateEventRequest):
             end=event_request.end,
             description=event_request.description,
             attendees=event_request.attendees,
-            reminder_minutes=request.reminder_minutes,
-            create_todo=request.create_todo,
+            reminder_minutes=event_request.reminder_minutes,
+            create_todo=event_request.create_todo,
         )
         created_events.append(event)
 
@@ -100,6 +100,7 @@ def bulk_create_events(request: BulkCreateEventRequest):
         "events": created_events,
     }
 
+    
 @router.get("/form", response_model=CalendarFormResponse)
 def get_calendar_form():
     service = CalendarService()
