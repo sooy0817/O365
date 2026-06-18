@@ -20,13 +20,15 @@ class GraphClient:
             f"{self.base_url}{path}",
             headers=self._headers(),
             params=params,
+            timeout=30,
         )
 
-    def post(self, path: str, json: dict):
+    def post(self, path: str, json: dict | None = None):
         return requests.post(
             f"{self.base_url}{path}",
             headers=self._headers(),
             json=json,
+            timeout=30,
         )
 
     def patch(self, path: str, json: dict):
@@ -34,12 +36,14 @@ class GraphClient:
             f"{self.base_url}{path}",
             headers=self._headers(),
             json=json,
+            timeout=30,
         )
 
     def delete(self, path: str):
         return requests.delete(
             f"{self.base_url}{path}",
             headers=self._headers(),
+            timeout=30,
         )
 
     @staticmethod

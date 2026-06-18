@@ -1,30 +1,15 @@
-"""Todo task schemas and data models"""
-
-from typing import Optional
 from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel, Field
 
 
-def create_task_payload(
-    title: str,
-    body: Optional[str] = None,
-    due_date: Optional[datetime] = None,
-    importance: str = "normal"
-):
-    payload = {
-        "title": title,
-        "importance": importance,
-    }
-    
-    if body:
-        payload["body"] = {
-            "content": body,
-            "contentType": "text"
-        }
-    
-    if due_date:
-        payload["dueDateTime"] = {
-            "dateTime": due_date.isoformat(),
-            "timeZone": "Asia/Seoul"
-        }
-    
-    return payload
+class CreateTodoTaskRequest(BaseModel):
+    title: str
+    due_datetime: datetime
+    description: str = ""
+    reminder_minutes: int | None = None
+
+class CompleteTodoTaskRequest(BaseModel):
+    list_id: str
+    task_id: str
