@@ -3,18 +3,19 @@ from fastapi import APIRouter, Request, Response
 from botbuilder.schema import Activity
 
 from app.teams.teams_bot import TeamsNotificationBot
-
-from app.teams.conversation_store import get_all_conversations
 from app.teams.teams_adapter import adapter
+from app.teams.conversation_store import get_all_conversations
 from app.teams.teams_service import send_test_message
 
-
-router = APIRouter(tags=["teams"])
+router = APIRouter(
+    prefix="/teams",
+    tags=["teams"]
+)
 
 bot = TeamsNotificationBot()
 
 
-@router.post("/api/messages")
+@router.post("/messages")
 async def messages(request: Request):
     raw_body = await request.body()
 
@@ -34,7 +35,11 @@ async def messages(request: Request):
     async def aux_func(turn_context):
         await bot.on_turn(turn_context)
 
-    await adapter.process_activity(activity, auth_header, aux_func)
+    await adapter.process_activity(
+        activity,
+        auth_header,
+        aux_func,
+    )
 
     return Response(status_code=201)
 
