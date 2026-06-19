@@ -29,11 +29,18 @@ ATTENDEES_PARAMETER = {
 }
 
 
+LINK_CODE_PARAMETER = {
+    "type": "string",
+    "description": "Account link code returned by /auth/start",
+}
+
+
 TOOL_DEFINITIONS = [
     {
         "name": "list_calendar_events",
         "description": "List upcoming calendar events",
         "parameters": {
+            "link_code": LINK_CODE_PARAMETER,
             "top": {
                 "type": "integer",
                 "description": "Number of events to return",
@@ -45,6 +52,7 @@ TOOL_DEFINITIONS = [
         "name": "create_calendar_event",
         "description": "Create a new calendar event. Supports attendees invitation.",
         "parameters": {
+            "link_code": LINK_CODE_PARAMETER,
             "subject": {
                 "type": "string",
                 "description": "Event title",
@@ -71,6 +79,7 @@ TOOL_DEFINITIONS = [
         "name": "update_calendar_event",
         "description": "Update a calendar event. Supports attendees update.",
         "parameters": {
+            "link_code": LINK_CODE_PARAMETER,
             "event_id": {
                 "type": "string",
                 "description": "Calendar event ID",
@@ -99,6 +108,7 @@ TOOL_DEFINITIONS = [
         "name": "delete_calendar_event",
         "description": "Delete a calendar event",
         "parameters": {
+            "link_code": LINK_CODE_PARAMETER,
             "event_id": {
                 "type": "string",
                 "description": "Calendar event ID",

@@ -12,8 +12,8 @@ from app.db.database import SessionLocal
 from app.db.repositories.calendar_todo_repository import CalendarTodoRepository
 
 class CalendarService:
-    def __init__(self):
-        self.client = GraphClient()
+    def __init__(self, access_token: str | None = None):
+        self.client = GraphClient(access_token=access_token)
         self.timezone = "Asia/Seoul"
 
     def get_events_between(self, start: datetime, end: datetime):
@@ -76,7 +76,8 @@ class CalendarService:
         event = res.json()
 
         if create_todo:
-            todo_service = TodoService()
+            # ✅ CalendarService와 같은 access_token 사용
+            todo_service = TodoService(access_token=self.client.access_token)
 
             task = todo_service.create_task(
                 title=title,

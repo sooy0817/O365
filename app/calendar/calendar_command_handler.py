@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from app.auth.ms_graph_token_service import acquire_access_token
 from app.calendar.calendar_service import CalendarService
 from app.calendar.calendar_schema import Attendee
 
@@ -25,7 +26,17 @@ def _parse_attendees(value):
 
 
 def route_calendar_command(command: str, params: dict):
-    service = CalendarService()
+    link_code = params.get("link_code")
+
+    if link_code:
+        access_token, error = acquire_access_token(link_code=link_code)
+
+        if error:
+            return error
+
+        service = CalendarService(access_token=access_token)
+    else:
+        service = CalendarService()
 
     if command == "list_events":
         top = params.get("top", 10)
