@@ -1,7 +1,7 @@
 """Calendar schemas and Graph API payload builders"""
 
 from datetime import datetime
-from typing import Optional, Literal
+from typing import Optional, Literal, Any
 
 from pydantic import BaseModel, Field
 
@@ -16,6 +16,7 @@ class Attendee(BaseModel):
 
 
 class CreateEventRequest(BaseModel):
+    link_code: str
     title: str
     start: datetime
     end: datetime
@@ -26,6 +27,8 @@ class CreateEventRequest(BaseModel):
 
 
 class UpdateEventRequest(BaseModel):
+    link_code: str
+    event_id: str
     title: Optional[str] = None
     description: Optional[str] = None
     start: Optional[datetime] = None
@@ -34,8 +37,24 @@ class UpdateEventRequest(BaseModel):
     reminder_minutes: int | None = None
 
 
+class DeleteEventRequest(BaseModel):
+    link_code: str
+    event_id: str
+
+
+class BulkEventItem(BaseModel):
+    title: str
+    start: datetime
+    end: datetime
+    description: str = ""
+    attendees: list[Attendee] = Field(default_factory=list)
+    reminder_minutes: int | None = None
+    create_todo: bool = True
+
+
 class BulkCreateEventRequest(BaseModel):
-    events: list[CreateEventRequest]
+    link_code: str
+    events: list[BulkEventItem]
 
 
 class CalendarFormResponse(BaseModel):
@@ -43,6 +62,24 @@ class CalendarFormResponse(BaseModel):
     template: dict
     example: dict
 
+
+class CreateEventResponse(BaseModel):
+    success: bool
+    message: str | None = None
+    event_id: str | None = None
+    subject: str | None = None
+    start: str | None = None
+    end: str | None = None
+    event: dict[str, Any] | None = None
+    code: str | None = None
+    error_type: str | None = None
+
+
+class EventTodoMappingRequest(BaseModel):
+    link_code: str
+    event_id: str
+
+    
 
 def build_attendees_payload(attendees: list[Attendee] | None) -> list[dict]:
     if not attendees:

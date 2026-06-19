@@ -4,12 +4,13 @@ from app.core.graph_auth import GraphAuth
 
 
 class GraphClient:
-    def __init__(self):
+    def __init__(self, access_token: str | None = None):
         self.base_url = "https://graph.microsoft.com/v1.0"
-        self.auth = GraphAuth()
+        self.access_token = access_token
+        self.auth = None if access_token else GraphAuth()
 
     def _headers(self):
-        token = self.auth.get_access_token()
+        token = self.access_token or self.auth.get_access_token()
         return {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",

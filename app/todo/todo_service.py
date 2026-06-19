@@ -4,8 +4,8 @@ from app.graph.graph_client import GraphClient
 
 
 class TodoService:
-    def __init__(self):
-        self.client = GraphClient()
+    def __init__(self, access_token: str | None = None):
+        self.client = GraphClient(access_token=access_token)
         self.timezone = "Asia/Seoul"
 
     def get_lists(self):
