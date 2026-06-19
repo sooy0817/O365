@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 from app.calendar.calendar_router import router as calendar_router
 from app.todo.todo_router import router as todo_router
 from app.teams.teams_router import router as teams_router
+from app.scheduler.teams_schedule_job import start_teams_scheduler
 from app.auth.auth_router import router as auth_router
 
 app = FastAPI(
@@ -39,10 +40,10 @@ async def log_requests(request: Request, call_next):
         )
 
 
-app.include_router(calendar_router)
-app.include_router(todo_router)
-app.include_router(teams_router)
-app.include_router(auth_router)
+@app.on_event("startup")
+async def startup_event():
+    start_teams_scheduler()
+
 
 @app.get("/")
 def health_check():
@@ -57,3 +58,8 @@ def test_endpoint():
         "status": "working",
         "timestamp": "2026-06-18"
     }
+
+app.include_router(calendar_router)
+app.include_router(todo_router)
+app.include_router(teams_router)
+app.include_router(auth_router)

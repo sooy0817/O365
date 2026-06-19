@@ -17,7 +17,10 @@ bot = TeamsNotificationBot()
 
 @router.post("/messages")
 async def messages(request: Request):
+    print("[Teams Router] /teams/messages called")
+
     raw_body = await request.body()
+    print("[Teams Router] raw body:", raw_body[:500])
 
     if not raw_body:
         print("[Teams] empty body")
@@ -29,10 +32,14 @@ async def messages(request: Request):
         print("[Teams] invalid json body:", raw_body)
         return Response(status_code=200)
 
+    print("[Teams Router] activity type:", body.get("type"))
+    print("[Teams Router] from:", body.get("from"))
+
     activity = Activity().deserialize(body)
     auth_header = request.headers.get("Authorization", "")
 
     async def aux_func(turn_context):
+        print("[Teams Router] aux_func called")
         await bot.on_turn(turn_context)
 
     await adapter.process_activity(
@@ -42,7 +49,6 @@ async def messages(request: Request):
     )
 
     return Response(status_code=201)
-
 
 @router.get("/conversations")
 def list_conversations():

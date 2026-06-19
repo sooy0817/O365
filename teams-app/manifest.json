@@ -2,7 +2,7 @@
   "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.13/MicrosoftTeams.schema.json",
   "manifestVersion": "1.13",
   "version": "1.0.0",
-  "id": "a7d14df3-7bcf-4607-8c75-6b1b69ff24de",
+  "id": "79675f7e-352f-458f-b89a-54826114583f",
   "packageName": "com.o365assistant.bot",
   "developer": {
     "name": "O365 Assistant",
@@ -11,8 +11,8 @@
     "termsOfUseUrl": "https://www.microsoft.com/servicesagreement"
   },
   "name": {
-    "short": "O365 Assistant",
-    "full": "O365 Assistant Bot"
+    "short": "O365 Assistant v2",
+    "full": "O365 Assistant Bot v2"
   },
   "description": {
     "short": "Personal notification bot",
@@ -25,7 +25,7 @@
   "accentColor": "#6264A7",
   "bots": [
     {
-      "botId": "6de06738-94a1-4ca7-900e-0efc09bedc3a",
+      "botId": "3c57faa9-6c9e-47d2-a97e-6e3f3519964b",
       "scopes": ["personal"]
     }
   ]
