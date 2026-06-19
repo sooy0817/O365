@@ -62,18 +62,18 @@ def start_teams_scheduler():
     if scheduler.running:
         return
 
-    # scheduler.add_job(
-    #     send_daily_schedule_summary,
-    #     CronTrigger(hour=13, minute=30, timezone="Asia/Seoul"),
-    #     id="daily_teams_schedule_summary",
-    #     replace_existing=True,
-    # )
     scheduler.add_job(
         send_daily_schedule_summary,
-        IntervalTrigger(minutes=1),
+        CronTrigger(hour=15, minute=35, timezone="Asia/Seoul"),
         id="daily_teams_schedule_summary",
         replace_existing=True,
     )
+    # scheduler.add_job(
+    #     send_daily_schedule_summary,
+    #     IntervalTrigger(minutes=1),
+    #     id="daily_teams_schedule_summary",
+    #     replace_existing=True,
+    # )
 
     scheduler.start()
     print("[Teams Scheduler] started")
