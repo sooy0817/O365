@@ -1,4 +1,5 @@
 import json
+
 from fastapi import APIRouter, Request, Response
 from botbuilder.schema import Activity
 
@@ -9,7 +10,7 @@ from app.teams.teams_service import send_test_message
 
 router = APIRouter(
     prefix="/teams",
-    tags=["teams"]
+    tags=["teams"],
 )
 
 bot = TeamsNotificationBot()
@@ -23,13 +24,12 @@ async def messages(request: Request):
     print("[Teams Router] raw body:", raw_body[:500])
 
     if not raw_body:
-        print("[Teams] empty body")
         return Response(status_code=200)
 
     try:
         body = json.loads(raw_body.decode("utf-8"))
     except json.JSONDecodeError:
-        print("[Teams] invalid json body:", raw_body)
+        print("[Teams Router] invalid json body:", raw_body)
         return Response(status_code=200)
 
     print("[Teams Router] activity type:", body.get("type"))
@@ -49,6 +49,7 @@ async def messages(request: Request):
     )
 
     return Response(status_code=201)
+
 
 @router.get("/conversations")
 def list_conversations():

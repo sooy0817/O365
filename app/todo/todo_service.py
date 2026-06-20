@@ -1,10 +1,25 @@
 from datetime import datetime, timedelta
 
+from app.auth.ms_graph_token_service import acquire_access_token
 from app.graph.graph_client import GraphClient
 
 
 class TodoService:
-    def __init__(self, access_token: str | None = None):
+    def __init__(
+        self,
+        access_token: str | None = None,
+        ms_user_id: str | None = None,
+        link_code: str | None = None,
+    ):
+        if access_token is None:
+            access_token, error = acquire_access_token(
+                ms_user_id=ms_user_id,
+                link_code=link_code,
+            )
+
+            if error:
+                raise PermissionError(error)
+
         self.client = GraphClient(access_token=access_token)
         self.timezone = "Asia/Seoul"
 
@@ -90,3 +105,39 @@ class TodoService:
         res.raise_for_status()
 
         return {"success": True}
+
+    def get_tasks(self, list_id: str):
+        res = self.client.get(
+            f"/me/todo/lists/{list_id}/tasks"
+        )
+        res.raise_for_status()
+
+        return res.json().get("value", [])
+
+    def get_today_tasks(self):
+        lists = self.get_lists()
+
+        today = datetime.now().date()
+
+        result = []
+
+        for todo_list in lists:
+            tasks = self.get_tasks(todo_list["id"])
+
+            for task in tasks:
+                due = task.get("dueDateTime")
+
+                if not due:
+                    continue
+
+                due_date = datetime.fromisoformat(
+                    due["dateTime"].replace("Z", "")
+                ).date()
+
+                if due_date == today:
+                    task["_list_id"] = todo_list["id"]
+                    task["_list_name"] = todo_list["displayName"]
+
+                    result.append(task)
+
+        return result

@@ -1,6 +1,7 @@
 import os
 
 import msal
+import requests
 from dotenv import load_dotenv
 
 from app.auth.token_crypto import decrypt_token_cache, encrypt_token_cache
@@ -23,12 +24,19 @@ SCOPES = [
 ]
 
 
+class TimeoutSession(requests.Session):
+    def request(self, method, url, **kwargs):
+        kwargs.setdefault("timeout", 15)
+        return super().request(method, url, **kwargs)
+
+
 def build_msal_app(token_cache: msal.SerializableTokenCache | None = None):
     return msal.ConfidentialClientApplication(
         CLIENT_ID,
         authority=AUTHORITY,
         client_credential=CLIENT_SECRET,
         token_cache=token_cache,
+        http_client=TimeoutSession(),
     )
 
 

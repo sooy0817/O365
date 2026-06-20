@@ -35,8 +35,9 @@ CLIENT_ID = os.getenv("CLIENT_ID")
 CLIENT_SECRET = os.getenv("CLIENT_SECRET")
 TENANT_ID = os.getenv("TENANT_ID", "common")
 
-REDIRECT_URI = os.getenv("MS_REDIRECT_URI") or os.getenv("REDIRECT_URI")
+REDIRECT_URI = os.getenv("REDIRECT_URI")
 
+print("REDIRECT_URI =", REDIRECT_URI, flush=True)
 
 def _simplify_event(event: dict):
     return {
@@ -114,12 +115,11 @@ def login(link_code: str | None = None):
             AuthLinkSessionRepository(db).ensure(link_code)
         finally:
             db.close()
-
+    print("LOGIN REDIRECT_URI =", REDIRECT_URI, flush=True)
     auth_url = build_msal_app().get_authorization_request_url(
         scopes=SCOPES,
         state=state,
         redirect_uri=REDIRECT_URI,
-        prompt="select_account",
     )
 
     return RedirectResponse(auth_url)
@@ -138,11 +138,22 @@ def callback(request: Request):
     cache = msal.SerializableTokenCache()
     app = build_msal_app(cache)
 
-    result = app.acquire_token_by_authorization_code(
-        code,
-        scopes=SCOPES,
-        redirect_uri=REDIRECT_URI,
-    )
+    print("AUTH CALLBACK: exchanging authorization code", flush=True)
+    try:
+        result = app.acquire_token_by_authorization_code(
+            code,
+            scopes=SCOPES,
+            redirect_uri=REDIRECT_URI,
+        )
+    except requests.RequestException as exc:
+        print(f"AUTH CALLBACK: token exchange failed: {exc}", flush=True)
+        return {
+            "success": False,
+            "code": "MICROSOFT_TOKEN_REQUEST_FAILED",
+            "message": str(exc),
+        }
+
+    print("AUTH CALLBACK: token exchange completed", flush=True)
 
     if "access_token" not in result:
         return {"success": False, "error": result}
@@ -159,17 +170,21 @@ def callback(request: Request):
             "claims": claims,
         }
 
+    print("AUTH CALLBACK: encrypting token cache", flush=True)
     encrypted_cache = encrypt_token_cache(cache.serialize())
 
     db = SessionLocal()
     try:
         token_repo = MsUserTokenRepository(db)
+        print("AUTH CALLBACK: saving token cache", flush=True)
         token_repo.upsert_token_cache(
             ms_user_id=ms_user_id,
             ms_email=ms_email,
             name=name,
             encrypted_token_cache=encrypted_cache,
         )
+
+        print("AUTH CALLBACK: token cache saved", flush=True)
 
         if state:
             link_repo = AuthLinkSessionRepository(db)

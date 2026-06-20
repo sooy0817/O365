@@ -1,8 +1,8 @@
 {
   "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.13/MicrosoftTeams.schema.json",
   "manifestVersion": "1.13",
-  "version": "1.0.0",
-  "id": "79675f7e-352f-458f-b89a-54826114583f",
+  "version": "1.0.1",
+  "id": "21c074ed-981a-4284-9533-61003305ecf6",
   "packageName": "com.o365assistant.bot",
   "developer": {
     "name": "O365 Assistant",

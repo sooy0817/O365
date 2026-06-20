@@ -1,18 +1,37 @@
 from datetime import datetime, timedelta
 
+from app.auth.ms_graph_token_service import acquire_access_token
 from app.graph.graph_client import GraphClient
 from app.calendar.calendar_schema import (
     Attendee,
     create_event_payload,
     update_event_payload,
-    build_attendees_payload
+    build_attendees_payload,
 )
 from app.todo.todo_service import TodoService
 from app.db.database import SessionLocal
 from app.db.repositories.calendar_todo_repository import CalendarTodoRepository
 
+
 class CalendarService:
-    def __init__(self, access_token: str | None = None):
+    def __init__(
+        self,
+        access_token: str | None = None,
+        ms_user_id: str | None = None,
+        link_code: str | None = None,
+    ):
+        self.ms_user_id = ms_user_id
+        self.link_code = link_code
+
+        if access_token is None:
+            access_token, error = acquire_access_token(
+                ms_user_id=ms_user_id,
+                link_code=link_code,
+            )
+
+            if error:
+                raise PermissionError(error)
+
         self.client = GraphClient(access_token=access_token)
         self.timezone = "Asia/Seoul"
 
@@ -57,7 +76,6 @@ class CalendarService:
         attendees: list[Attendee] | None = None,
         reminder_minutes: int | None = None,
         create_todo: bool = True,
-
     ):
         payload = create_event_payload(
             subject=title,
@@ -69,14 +87,14 @@ class CalendarService:
             timezone=self.timezone,
         )
 
-        res = self.client.post("/me/events", json=payload)
         print("CREATE EVENT PAYLOAD:", payload)
+
+        res = self.client.post("/me/events", json=payload)
         res.raise_for_status()
 
         event = res.json()
 
         if create_todo:
-            # ✅ CalendarService와 같은 access_token 사용
             todo_service = TodoService(access_token=self.client.access_token)
 
             task = todo_service.create_task(
@@ -91,7 +109,8 @@ class CalendarService:
                 repo = CalendarTodoRepository(db)
 
                 repo.save_mapping(
-                    user_id=event["organizer"]["emailAddress"]["address"],
+                    user_id=self.ms_user_id
+                    or event["organizer"]["emailAddress"]["address"],
                     calendar_event_id=event["id"],
                     todo_list_id=task["_list_id"],
                     todo_task_id=task["id"],
@@ -102,7 +121,6 @@ class CalendarService:
             event["_todo_task"] = task
 
         return event
-
 
     def update_event(
         self,
@@ -125,6 +143,7 @@ class CalendarService:
         )
 
         encoded_id = self.client.encode_id(event_id)
+
         print("UPDATE EVENT PAYLOAD:", payload)
 
         res = self.client.patch(f"/me/events/{encoded_id}", json=payload)
@@ -140,7 +159,6 @@ class CalendarService:
 
         return {"success": True}
 
-
     def update_event_attendees(self, event_id: str, attendees: list[Attendee]):
         payload = {
             "attendees": build_attendees_payload(attendees)
@@ -154,7 +172,6 @@ class CalendarService:
         res.raise_for_status()
 
         return res.json() if res.text else {"success": True}
-
 
     def get_calendar_form(self):
         return {
