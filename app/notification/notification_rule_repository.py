@@ -120,3 +120,55 @@ class NotificationRuleRepository:
         self.db.refresh(rule)
 
         return rule
+
+    def find_active_by_time(
+        self,
+        user_id: str,
+        send_time: time,
+    ) -> list[NotificationRule]:
+        normalized_time = send_time.replace(second=0, microsecond=0)
+
+        return (
+            self.db.query(NotificationRule)
+            .filter(
+                NotificationRule.user_id == user_id,
+                NotificationRule.send_time == normalized_time,
+                NotificationRule.is_active == True,
+                NotificationRule.channel == "TEAMS",
+            )
+            .order_by(NotificationRule.id.asc())
+            .all()
+        )
+
+
+    def find_active_by_title_keyword(
+        self,
+        user_id: str,
+        keyword: str,
+    ) -> list[NotificationRule]:
+        return (
+            self.db.query(NotificationRule)
+            .filter(
+                NotificationRule.user_id == user_id,
+                NotificationRule.title.ilike(f"%{keyword}%"),
+                NotificationRule.is_active == True,
+                NotificationRule.channel == "TEAMS",
+            )
+            .order_by(NotificationRule.send_time.asc())
+            .all()
+        )
+
+
+    def deactivate_rules(
+        self,
+        rules: list[NotificationRule],
+    ) -> list[NotificationRule]:
+        for rule in rules:
+            rule.is_active = False
+
+        self.db.commit()
+
+        for rule in rules:
+            self.db.refresh(rule)
+
+        return rules

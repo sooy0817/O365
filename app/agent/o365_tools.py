@@ -51,8 +51,31 @@ def format_todo(task: dict) -> dict:
     }
 
 
+def format_notification_rule(rule) -> dict:
+    return {
+        "id": rule.id,
+        "rule_type": rule.rule_type,
+        "title": rule.title,
+        "send_time": rule.send_time.strftime("%H:%M"),
+        "timezone": rule.timezone,
+        "days_of_week": rule.days_of_week,
+        "channel": rule.channel,
+        "is_active": rule.is_active,
+        "is_default": getattr(rule, "is_default", False),
+    }
+
+
 def to_json(data) -> str:
     return json.dumps(data, ensure_ascii=False, default=str)
+
+
+def _validate_graph_id(list_id: str, task_id: str):
+    if list_id.strip().isdigit() or task_id.strip().isdigit():
+        raise ValueError(
+            "list_id/task_id에 선택지 번호가 들어왔습니다. "
+            "사용자가 '1번', '2번'처럼 말한 경우에는 get_today_todos 결과에서 "
+            "해당 번호의 실제 list_id와 id 값을 찾아서 호출해야 합니다."
+        )
 
 
 def get_tools_for_user(
@@ -133,7 +156,10 @@ def get_tools_for_user(
 
     @tool
     def get_today_todos() -> str:
-        """오늘 마감인 Microsoft To Do 작업을 조회한다."""
+        """
+        오늘 마감인 Microsoft To Do 작업을 조회한다.
+        완료/삭제 요청에서 사용자가 번호로 선택하면 이 결과의 list_id와 id를 사용해야 한다.
+        """
         service = TodoService(
             access_token=access_token,
             ms_user_id=user_id,
@@ -165,7 +191,17 @@ def get_tools_for_user(
 
     @tool
     def complete_todo(list_id: str, task_id: str) -> str:
-        """Microsoft To Do 작업을 완료 처리한다. list_id와 task_id가 필요하다."""
+        """
+        Microsoft To Do 작업을 완료 처리한다.
+
+        중요:
+        - list_id와 task_id는 Microsoft Graph가 반환한 실제 ID여야 한다.
+        - 사용자가 "1번", "2번"처럼 번호로 말한 경우 그 번호를 list_id/task_id로 사용하면 안 된다.
+        - 번호 선택이 들어오면 반드시 직전에 조회한 get_today_todos 결과에서 해당 번호의 실제 list_id와 id를 찾아서 호출한다.
+        - 실제 list_id는 보통 AQMk... 형태이고, task_id는 보통 AAMk... 형태다.
+        """
+        _validate_graph_id(list_id, task_id)
+
         service = TodoService(
             access_token=access_token,
             ms_user_id=user_id,
@@ -174,7 +210,16 @@ def get_tools_for_user(
 
     @tool
     def delete_todo(list_id: str, task_id: str) -> str:
-        """Microsoft To Do 작업을 삭제한다. 사용자가 명확히 승인한 뒤에만 호출한다."""
+        """
+        Microsoft To Do 작업을 삭제한다.
+
+        중요:
+        - list_id와 task_id는 Microsoft Graph가 반환한 실제 ID여야 한다.
+        - 사용자가 "1번", "2번"처럼 번호로 말한 경우 그 번호를 list_id/task_id로 사용하면 안 된다.
+        - 번호 선택이 들어오면 반드시 직전에 조회한 get_today_todos 결과에서 해당 번호의 실제 list_id와 id를 찾아서 호출한다.
+        """
+        _validate_graph_id(list_id, task_id)
+
         service = TodoService(
             access_token=access_token,
             ms_user_id=user_id,
@@ -188,20 +233,7 @@ def get_tools_for_user(
         try:
             repo = NotificationRuleRepository(db)
             rules = repo.find_by_user_id(user_id)
-
-            return to_json([
-                {
-                    "id": rule.id,
-                    "rule_type": rule.rule_type,
-                    "title": rule.title,
-                    "send_time": rule.send_time.strftime("%H:%M"),
-                    "timezone": rule.timezone,
-                    "days_of_week": rule.days_of_week,
-                    "channel": rule.channel,
-                    "is_active": rule.is_active,
-                }
-                for rule in rules
-            ])
+            return to_json([format_notification_rule(rule) for rule in rules])
         finally:
             db.close()
 
@@ -213,7 +245,18 @@ def get_tools_for_user(
         days_of_week: Optional[str] = None,
         channel: str = "TEAMS",
     ) -> str:
-        """사용자의 Teams 알림 설정을 생성한다."""
+        """
+        사용자의 Teams 알림 설정을 생성한다.
+
+        예:
+        - 매일 오후 1시에 남은 일정 알려줘
+          rule_type=DAILY_SUMMARY, title=오늘 일정 요약, send_time=13:00
+
+        days_of_week:
+        - null이면 매일
+        - 평일이면 MON,TUE,WED,THU,FRI
+        - 토요일이면 SAT
+        """
         db = SessionLocal()
         try:
             repo = NotificationRuleRepository(db)
@@ -228,21 +271,86 @@ def get_tools_for_user(
                 send_time=parsed_time,
                 days_of_week=days_of_week,
                 channel=channel,
+                is_default=False,
             )
 
+            return to_json(format_notification_rule(rule))
+        finally:
+            db.close()
+
+    @tool
+    def disable_notification_by_time(send_time: str) -> str:
+        """
+        특정 시간의 Teams 알림을 끈다.
+        예: "8시45분 알림 꺼줘", "오후 1시 알림 끄기"
+        send_time은 HH:MM 형식이다.
+        """
+        db = SessionLocal()
+        try:
+            repo = NotificationRuleRepository(db)
+
+            hour, minute = send_time.split(":")
+            parsed_time = time(int(hour), int(minute))
+
+            rules = repo.find_active_by_time(
+                user_id=user_id,
+                send_time=parsed_time,
+            )
+
+            if not rules:
+                return to_json({
+                    "success": False,
+                    "message": f"{send_time} 알림을 찾을 수 없습니다.",
+                })
+
+            disabled = repo.deactivate_rules(rules)
+
             return to_json({
-                "id": rule.id,
-                "rule_type": rule.rule_type,
-                "title": rule.title,
-                "send_time": rule.send_time.strftime("%H:%M"),
-                "timezone": rule.timezone,
-                "days_of_week": rule.days_of_week,
-                "channel": rule.channel,
-                "is_active": rule.is_active,
+                "success": True,
+                "message": f"{send_time} 알림 {len(disabled)}개를 껐습니다.",
+                "disabled_rules": [
+                    format_notification_rule(rule)
+                    for rule in disabled
+                ],
             })
         finally:
             db.close()
 
+
+    @tool
+    def disable_notification_by_title(keyword: str) -> str:
+        """
+        제목/이름으로 Teams 알림을 끈다.
+        예: "오늘 일정 알림 꺼줘", "점심 알림 끄기"
+        keyword에는 사용자가 말한 알림 이름이나 핵심 단어를 넣는다.
+        """
+        db = SessionLocal()
+        try:
+            repo = NotificationRuleRepository(db)
+
+            rules = repo.find_active_by_title_keyword(
+                user_id=user_id,
+                keyword=keyword,
+            )
+
+            if not rules:
+                return to_json({
+                    "success": False,
+                    "message": f"'{keyword}' 알림을 찾을 수 없습니다.",
+                })
+
+            disabled = repo.deactivate_rules(rules)
+
+            return to_json({
+                "success": True,
+                "message": f"'{keyword}' 알림 {len(disabled)}개를 껐습니다.",
+                "disabled_rules": [
+                    format_notification_rule(rule)
+                    for rule in disabled
+                ],
+            })
+        finally:
+            db.close()
     return [
         get_today_events,
         get_tomorrow_events,
@@ -255,4 +363,6 @@ def get_tools_for_user(
         delete_todo,
         get_notification_rules,
         create_notification_rule,
+        disable_notification_by_time,
+        disable_notification_by_title,
     ]
