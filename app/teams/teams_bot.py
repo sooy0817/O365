@@ -9,6 +9,7 @@ from botbuilder.schema import (
 )
 
 from app.db.database import SessionLocal
+from app.notification.notification_rule_repository import NotificationRuleRepository
 from app.teams.teams_conversation_repository import TeamsConversationRepository
 from app.teams.teams_command_router import TeamsCommandRouter
 
@@ -124,6 +125,9 @@ class TeamsNotificationBot(ActivityHandler):
         # 4. 토큰 있으면 Agent 실행
         access_token = token_response.token
         print("[Teams OAuth] token 획득 성공")
+        
+        # 기본 08:45 알림 생성
+        self._ensure_default_notification(user_id)
 
         try:
             reply = await self.command_router.handle_message(
@@ -168,6 +172,19 @@ class TeamsNotificationBot(ActivityHandler):
             "O365 Assistant가 Teams에 추가됐어요.\n"
             "일정 조회를 사용하려면 메시지를 보내고 Microsoft 로그인을 완료해 주세요."
         )
+
+    def _ensure_default_notification(self, user_id: str):
+        db = SessionLocal()
+
+        try:
+            repo = NotificationRuleRepository(db)
+            repo.ensure_default_daily_summary_rule(user_id)
+
+        except Exception as e:
+            print("[Notification Rule Error]", repr(e))
+
+        finally:
+            db.close()
 
     def _save_conversation(
         self,

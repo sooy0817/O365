@@ -1,79 +1,101 @@
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.cron import CronTrigger
+from datetime import datetime
 
-from app.teams.conversation_store import get_all_conversations
-from app.teams.teams_service import send_teams_message
-from app.calendar.calendar_service import CalendarService
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+
+from app.db.database import SessionLocal
+from app.notification.notification_rule_repository import NotificationRuleRepository
+from app.teams.teams_service import send_my_daily_summary_message
+
 
 scheduler = AsyncIOScheduler(timezone="Asia/Seoul")
 
 
-def format_today_schedule(events: list[dict]) -> str:
-    if not events:
-        return "오늘 일정은 없습니다."
-
-    lines = ["오늘의 일정 요약입니다.\n"]
-
-    for event in events:
-        title = event.get("subject") or event.get("title") or "제목 없음"
-
-        start = event.get("start", {})
-        end = event.get("end", {})
-
-        start_time = start.get("dateTime", "") if isinstance(start, dict) else ""
-        end_time = end.get("dateTime", "") if isinstance(end, dict) else ""
-
-        lines.append(f"- {title}")
-        if start_time and end_time:
-            lines.append(f"  {start_time[11:16]} ~ {end_time[11:16]}")
-
-    return "\n".join(lines)
+DAY_CODE_MAP = {
+    0: "MON",
+    1: "TUE",
+    2: "WED",
+    3: "THU",
+    4: "FRI",
+    5: "SAT",
+    6: "SUN",
+}
 
 
-async def send_daily_schedule_summary():
-    print("===== JOB TRIGGERED =====")
-    conversations = get_all_conversations()
+async def run_due_notification_rules():
+    now = datetime.now().replace(second=0, microsecond=0)
+    current_time = now.time()
+    day_code = DAY_CODE_MAP[now.weekday()]
 
-    if not conversations:
-        print("[Teams Scheduler] 등록된 conversation 없음")
-        return
+    print("===== NOTIFICATION SCHEDULER TICK =====")
+    print("[Teams Scheduler] now:", now)
+    print("[Teams Scheduler] current_time:", current_time)
+    print("[Teams Scheduler] day_code:", day_code)
 
-    for user_id in conversations.keys():
-        try:
-            service = CalendarService()
-            events = service.get_today_events()
+    db = SessionLocal()
 
-            message = format_today_schedule(events)
+    try:
+        repo = NotificationRuleRepository(db)
 
-            await send_teams_message(
-                user_id=user_id,
-                text=message,
-            )
+        rules = repo.find_active_rules_by_time(
+            target_time=current_time,
+            day_code=day_code,
+        )
 
-            print(f"[Teams Scheduler] sent daily summary: {user_id}")
+        print("[Teams Scheduler] due rules count:", len(rules))
 
-        except Exception as e:
-            print(f"[Teams Scheduler] failed for {user_id}: {e}")
+        for rule in rules:
+            try:
+                print(
+                    "[Teams Scheduler] send rule:",
+                    {
+                        "rule_id": rule.id,
+                        "user_id": rule.user_id,
+                        "rule_type": rule.rule_type,
+                        "title": rule.title,
+                        "send_time": str(rule.send_time),
+                    },
+                )
+
+                if rule.rule_type == "DAILY_SUMMARY":
+                    result = await send_my_daily_summary_message(
+                        user_id=rule.user_id,
+                        base_time=now,
+                    )
+
+                    print("[Teams Scheduler] send result:", result)
+
+                else:
+                    print(
+                        "[Teams Scheduler] unsupported rule_type:",
+                        rule.rule_type,
+                    )
+
+            except Exception as e:
+                print(
+                    f"[Teams Scheduler] failed rule_id={rule.id}, user_id={rule.user_id}:",
+                    repr(e),
+                )
+
+    finally:
+        db.close()
 
 
 def start_teams_scheduler():
     print("===== Scheduler Started =====")
+
     if scheduler.running:
+        print("[Teams Scheduler] already running")
         return
 
     scheduler.add_job(
-        send_daily_schedule_summary,
-        CronTrigger(hour=15, minute=35, timezone="Asia/Seoul"),
-        id="daily_teams_schedule_summary",
+        run_due_notification_rules,
+        IntervalTrigger(minutes=1),
+        id="teams_notification_rule_runner",
         replace_existing=True,
+        max_instances=1,
+        coalesce=True,
     )
-    # scheduler.add_job(
-    #     send_daily_schedule_summary,
-    #     IntervalTrigger(minutes=1),
-    #     id="daily_teams_schedule_summary",
-    #     replace_existing=True,
-    # )
 
     scheduler.start()
     print("[Teams Scheduler] started")
