@@ -19,4 +19,4 @@ adapter = BotFrameworkAdapter(adapter_settings)
 
 print("[Teams Adapter] BOT_APP_ID:", BOT_APP_ID)
 print("[Teams Adapter] BOT_APP_PASSWORD exists:", bool(BOT_APP_PASSWORD))
-print("[Teams Adapter] BOT_APP_TENANT_ID:", BOT_APP_TENANT_ID)t
+print("[Teams Adapter] BOT_APP_TENANT_ID:", BOT_APP_TENANT_ID)
