@@ -113,6 +113,57 @@ def get_tools_for_user(
         return to_json([format_event(event) for event in events])
 
     @tool
+    def check_calendar_conflicts(
+        title: str,
+        start: str,
+        end: Optional[str] = None,
+        description: str = "",
+        attendees: Optional[list[str]] = None,
+    ) -> str:
+        """
+        Outlook Calendar 일정 생성 전에 충돌 여부만 확인한다.
+        실제 일정은 생성하지 않는다.
+        """
+        service = CalendarService(
+            access_token=access_token,
+            ms_user_id=user_id,
+        )
+
+        start_dt = datetime.fromisoformat(start)
+        end_dt = datetime.fromisoformat(end) if end else start_dt + timedelta(hours=1)
+
+        attendee_objs = [
+            Attendee(email=email)
+            for email in attendees
+        ] if attendees else None
+
+        result = service.check_conflicts(
+            title=title,
+            start=start_dt,
+            end=end_dt,
+            description=description,
+            attendees=attendee_objs,
+        )
+
+        return to_json({
+            "success": True,
+            "status": result["status"],
+            "title": result["title"],
+            "start": result["start"],
+            "end": result["end"],
+            "description": result["description"],
+            "attendees": result["attendees"],
+            "conflicts": [
+                {
+                    "subject": item.get("subject"),
+                    "start": to_kst(item.get("start", {})),
+                    "end": to_kst(item.get("end", {})),
+                }
+                for item in result["conflicts"]
+            ],
+        })
+
+    @tool
     def create_calendar_event(
         title: str,
         start: str,
@@ -120,7 +171,72 @@ def get_tools_for_user(
         description: str = "",
         attendees: Optional[list[str]] = None,
     ) -> str:
-        """Outlook Calendar 일정을 생성하고 To Do도 함께 생성한다. 참석자 이메일도 추가할 수 있다. 사용자가 명확히 승인한 뒤에만 호출한다."""
+        """
+        Outlook Calendar 일정을 생성하고 To Do도 함께 생성한다.
+        사용자가 명확히 승인한 뒤에만 호출한다.
+        충돌 일정이 있으면 생성하지 않고 CONFLICT를 반환한다.
+        """
+        service = CalendarService(
+            access_token=access_token,
+            ms_user_id=user_id,
+        )
+
+        start_dt = datetime.fromisoformat(start)
+        end_dt = datetime.fromisoformat(end) if end else start_dt + timedelta(hours=1)
+
+        attendee_objs = [
+            Attendee(email=email)
+            for email in attendees
+        ] if attendees else None
+
+        conflicts = service.find_conflicting_events(
+            start=start_dt,
+            end=end_dt,
+        )
+
+        if conflicts:
+            return to_json({
+                "success": False,
+                "status": "CONFLICT",
+                "message": "이미 해당 시간대에 일정이 있습니다.",
+                "title": title,
+                "start": start,
+                "end": end,
+                "description": description,
+                "attendees": attendees,
+                "conflicts": [
+                    {
+                        "subject": item.get("subject"),
+                        "start": item.get("start", {}).get("dateTime"),
+                        "end": item.get("end", {}).get("dateTime"),
+                    }
+                    for item in conflicts
+                ],
+            })
+
+        event = service.create_event(
+            title=title,
+            start=start_dt,
+            end=end_dt,
+            description=description,
+            attendees=attendee_objs,
+            create_todo=True,
+        )
+
+        return to_json(format_event(event))
+
+    @tool
+    def force_create_calendar_event(
+        title: str,
+        start: str,
+        end: Optional[str] = None,
+        description: str = "",
+        attendees: Optional[list[str]] = None,
+    ) -> str:
+        """
+        충돌 일정이 있어도 강제로 생성한다.
+        사용자가 명확히 승인한 경우에만 호출한다.
+        """
         service = CalendarService(
             access_token=access_token,
             ms_user_id=user_id,
@@ -193,12 +309,7 @@ def get_tools_for_user(
     def complete_todo(list_id: str, task_id: str) -> str:
         """
         Microsoft To Do 작업을 완료 처리한다.
-
-        중요:
-        - list_id와 task_id는 Microsoft Graph가 반환한 실제 ID여야 한다.
-        - 사용자가 "1번", "2번"처럼 번호로 말한 경우 그 번호를 list_id/task_id로 사용하면 안 된다.
-        - 번호 선택이 들어오면 반드시 직전에 조회한 get_today_todos 결과에서 해당 번호의 실제 list_id와 id를 찾아서 호출한다.
-        - 실제 list_id는 보통 AQMk... 형태이고, task_id는 보통 AAMk... 형태다.
+        list_id와 task_id는 Microsoft Graph가 반환한 실제 ID여야 한다.
         """
         _validate_graph_id(list_id, task_id)
 
@@ -206,17 +317,19 @@ def get_tools_for_user(
             access_token=access_token,
             ms_user_id=user_id,
         )
-        return to_json(service.complete_task(list_id=list_id, task_id=task_id))
+
+        return to_json(
+            service.complete_task(
+                list_id=list_id,
+                task_id=task_id,
+            )
+        )
 
     @tool
     def delete_todo(list_id: str, task_id: str) -> str:
         """
         Microsoft To Do 작업을 삭제한다.
-
-        중요:
-        - list_id와 task_id는 Microsoft Graph가 반환한 실제 ID여야 한다.
-        - 사용자가 "1번", "2번"처럼 번호로 말한 경우 그 번호를 list_id/task_id로 사용하면 안 된다.
-        - 번호 선택이 들어오면 반드시 직전에 조회한 get_today_todos 결과에서 해당 번호의 실제 list_id와 id를 찾아서 호출한다.
+        list_id와 task_id는 Microsoft Graph가 반환한 실제 ID여야 한다.
         """
         _validate_graph_id(list_id, task_id)
 
@@ -224,16 +337,24 @@ def get_tools_for_user(
             access_token=access_token,
             ms_user_id=user_id,
         )
-        return to_json(service.delete_task(list_id=list_id, task_id=task_id))
+
+        return to_json(
+            service.delete_task(
+                list_id=list_id,
+                task_id=task_id,
+            )
+        )
 
     @tool
     def get_notification_rules() -> str:
         """사용자의 Teams 알림 설정을 조회한다."""
         db = SessionLocal()
+
         try:
             repo = NotificationRuleRepository(db)
             rules = repo.find_by_user_id(user_id)
             return to_json([format_notification_rule(rule) for rule in rules])
+
         finally:
             db.close()
 
@@ -250,14 +371,17 @@ def get_tools_for_user(
 
         예:
         - 매일 오후 1시에 남은 일정 알려줘
-          rule_type=DAILY_SUMMARY, title=오늘 일정 요약, send_time=13:00
+          rule_type=DAILY_SUMMARY
+          title=오늘 일정 요약
+          send_time=13:00
 
         days_of_week:
-        - null이면 매일
+        - None이면 매일
         - 평일이면 MON,TUE,WED,THU,FRI
         - 토요일이면 SAT
         """
         db = SessionLocal()
+
         try:
             repo = NotificationRuleRepository(db)
 
@@ -275,6 +399,7 @@ def get_tools_for_user(
             )
 
             return to_json(format_notification_rule(rule))
+
         finally:
             db.close()
 
@@ -286,6 +411,7 @@ def get_tools_for_user(
         send_time은 HH:MM 형식이다.
         """
         db = SessionLocal()
+
         try:
             repo = NotificationRuleRepository(db)
 
@@ -313,18 +439,18 @@ def get_tools_for_user(
                     for rule in disabled
                 ],
             })
+
         finally:
             db.close()
-
 
     @tool
     def disable_notification_by_title(keyword: str) -> str:
         """
         제목/이름으로 Teams 알림을 끈다.
         예: "오늘 일정 알림 꺼줘", "점심 알림 끄기"
-        keyword에는 사용자가 말한 알림 이름이나 핵심 단어를 넣는다.
         """
         db = SessionLocal()
+
         try:
             repo = NotificationRuleRepository(db)
 
@@ -349,13 +475,17 @@ def get_tools_for_user(
                     for rule in disabled
                 ],
             })
+
         finally:
             db.close()
+
     return [
         get_today_events,
         get_tomorrow_events,
         get_this_week_events,
+        check_calendar_conflicts,
         create_calendar_event,
+        force_create_calendar_event,
         get_todo_lists,
         get_today_todos,
         create_todo,

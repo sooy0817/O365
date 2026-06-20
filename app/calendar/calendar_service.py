@@ -22,6 +22,7 @@ class CalendarService:
     ):
         self.ms_user_id = ms_user_id
         self.link_code = link_code
+        self.timezone = "Asia/Seoul"
 
         if access_token is None:
             access_token, error = acquire_access_token(
@@ -33,7 +34,21 @@ class CalendarService:
                 raise PermissionError(error)
 
         self.client = GraphClient(access_token=access_token)
-        self.timezone = "Asia/Seoul"
+
+    def _parse_graph_datetime(self, graph_time: dict) -> datetime:
+        value = graph_time.get("dateTime")
+        timezone = graph_time.get("timeZone")
+
+        if not value:
+            raise ValueError("Graph dateTime 값이 없습니다.")
+
+        clean = value.split(".")[0]
+        dt = datetime.fromisoformat(clean)
+
+        if timezone == "UTC":
+            dt += timedelta(hours=9)
+
+        return dt
 
     def get_events_between(self, start: datetime, end: datetime):
         params = {
@@ -45,11 +60,13 @@ class CalendarService:
 
         res = self.client.get("/me/calendarView", params=params)
         res.raise_for_status()
+
         return res.json()["value"]
 
     def get_today_events(self):
         start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         end = start + timedelta(days=1)
+
         return self.get_events_between(start, end)
 
     def get_tomorrow_events(self):
@@ -60,12 +77,65 @@ class CalendarService:
             microsecond=0,
         )
         end = start + timedelta(days=1)
+
         return self.get_events_between(start, end)
 
     def get_this_week_events(self):
         start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         end = start + timedelta(days=7)
+
         return self.get_events_between(start, end)
+
+    def check_conflicts(
+        self,
+        title: str,
+        start: datetime,
+        end: datetime,
+        description: str = "",
+        attendees: list[Attendee] | None = None,
+    ):
+        conflicts = self.find_conflicting_events(
+            start=start,
+            end=end,
+        )
+
+        return {
+            "success": True,
+            "status": "CONFLICT" if conflicts else "AVAILABLE",
+            "title": title,
+            "start": start.strftime("%Y-%m-%d %H:%M"),
+            "end": end.strftime("%Y-%m-%d %H:%M"),
+            "description": description,
+            "attendees": [
+                attendee.email for attendee in attendees
+            ] if attendees else [],
+            "conflicts": conflicts,
+        }
+
+    def find_conflicting_events(
+        self,
+        start: datetime,
+        end: datetime,
+    ):
+        events = self.get_events_between(
+            start=start - timedelta(days=1),
+            end=end + timedelta(days=1),
+        )
+
+        conflicts = []
+
+        for event in events:
+            event_start = self._parse_graph_datetime(event["start"])
+            event_end = self._parse_graph_datetime(event["end"])
+
+            print("[CONFLICT CHECK]")
+            print("target:", start, "~", end)
+            print("event :", event.get("subject"), event_start, "~", event_end)
+
+            if event_start < end and event_end > start:
+                conflicts.append(event)
+
+        return conflicts
 
     def create_event(
         self,
@@ -105,6 +175,7 @@ class CalendarService:
             )
 
             db = SessionLocal()
+
             try:
                 repo = CalendarTodoRepository(db)
 
@@ -115,6 +186,7 @@ class CalendarService:
                     todo_list_id=task["_list_id"],
                     todo_task_id=task["id"],
                 )
+
             finally:
                 db.close()
 
@@ -159,7 +231,11 @@ class CalendarService:
 
         return {"success": True}
 
-    def update_event_attendees(self, event_id: str, attendees: list[Attendee]):
+    def update_event_attendees(
+        self,
+        event_id: str,
+        attendees: list[Attendee],
+    ):
         payload = {
             "attendees": build_attendees_payload(attendees)
         }

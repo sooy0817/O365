@@ -5,7 +5,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.db.database import SessionLocal
 from app.notification.notification_rule_repository import NotificationRuleRepository
-from app.teams.teams_service import send_my_daily_summary_message
+from app.teams.teams_service import send_my_schedule_summary_message
 
 
 scheduler = AsyncIOScheduler(timezone="Asia/Seoul")
@@ -58,9 +58,11 @@ async def run_due_notification_rules():
                 )
 
                 if rule.rule_type == "DAILY_SUMMARY":
-                    result = await send_my_daily_summary_message(
+                    result = await send_my_schedule_summary_message(
                         user_id=rule.user_id,
                         base_time=now,
+                        rule_type=rule.rule_type,
+                        rule_title=rule.title,
                     )
 
                     print("[Teams Scheduler] send result:", result)

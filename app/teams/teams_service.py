@@ -17,6 +17,13 @@ from app.teams.teams_conversation_repository import TeamsConversationRepository
 OAUTH_CONNECTION_NAME = "O365Connection"
 
 
+RULE_TYPE_LABELS = {
+    "DAILY_SUMMARY": "📅 오늘 일정 요약",
+    "REMAINING_SCHEDULE": "⏰ 남은 일정 알림",
+    "TODO_REMINDER": "✅ 미완료 작업 알림",
+}
+
+
 def _build_conversation_reference(row) -> ConversationReference:
     return ConversationReference(
         activity_id=None,
@@ -62,36 +69,76 @@ def _format_event_time(event: dict) -> str:
     end_text = end[11:16] if len(end) >= 16 else ""
 
     if start_text and end_text:
-        return f"{start_text}-{end_text}"
+        return f"{start_text} ~ {end_text}"
 
     return "시간 미정"
 
 
-def _build_daily_summary_message(
+def _get_rule_label(rule_type: str, rule_title: str | None = None) -> str:
+    if rule_type in RULE_TYPE_LABELS:
+        return RULE_TYPE_LABELS[rule_type]
+
+    if rule_title:
+        return f"🔔 {rule_title}"
+
+    return "🔔 정기 알림"
+
+
+def _build_schedule_summary_message(
     events: list[dict],
     base_time: datetime,
+    rule_type: str = "DAILY_SUMMARY",
+    rule_title: str | None = None,
 ) -> str:
     base_time_text = base_time.strftime("%H:%M")
+    label = _get_rule_label(rule_type, rule_title)
 
-    if not events:
-        return f"오늘 {base_time_text} 이후 남은 일정이 없어요."
+    if rule_type == "DAILY_SUMMARY":
+        empty_text = "오늘 남은 일정이 없습니다."
+        intro_text = f"오늘 남은 일정은 총 {len(events)}건입니다."
+        footer_text = "좋은 하루 보내세요 🙂"
+    elif rule_type == "REMAINING_SCHEDULE":
+        empty_text = "현재 시각 이후 예정된 일정이 없습니다."
+        intro_text = "현재 시각 이후 예정된 일정입니다."
+        footer_text = f"총 {len(events)}건"
+    else:
+        empty_text = "현재 시각 이후 예정된 일정이 없습니다."
+        intro_text = f"남은 일정은 총 {len(events)}건입니다."
+        footer_text = f"총 {len(events)}건"
 
     lines = [
-        f"오늘 {base_time_text} 이후 남은 일정이에요.",
+        "🤖 O365 Assistant",
+        "",
+        label,
+        f"정기 알림 ({base_time_text})",
         "",
     ]
 
-    for idx, event in enumerate(events, start=1):
+    if not events:
+        lines.extend([
+            empty_text,
+            "",
+            footer_text,
+        ])
+        return "\n".join(lines)
+
+    lines.append(intro_text)
+    lines.append("")
+
+    for event in events:
         subject = event.get("subject", "제목 없음")
         time_text = _format_event_time(event)
         location = event.get("location", {}).get("displayName")
 
-        line = f"{idx}. {time_text} {subject}"
+        lines.append(f"• {time_text}")
+        lines.append(f"  {subject}")
 
         if location:
-            line += f" @ {location}"
+            lines.append(f"  📍 {location}")
 
-        lines.append(line)
+        lines.append("")
+
+    lines.append(footer_text)
 
     return "\n".join(lines)
 
@@ -128,9 +175,11 @@ async def send_teams_text_message(
     }
 
 
-async def send_my_daily_summary_message(
+async def send_my_schedule_summary_message(
     user_id: str,
     base_time: datetime | None = None,
+    rule_type: str = "DAILY_SUMMARY",
+    rule_title: str | None = None,
 ):
     reference = _get_conversation_reference_from_db(user_id)
 
@@ -177,9 +226,11 @@ async def send_my_daily_summary_message(
             end=end_time,
         )
 
-        message = _build_daily_summary_message(
+        message = _build_schedule_summary_message(
             events=events,
             base_time=base_time,
+            rule_type=rule_type,
+            rule_title=rule_title,
         )
 
         await turn_context.send_activity(
@@ -199,6 +250,18 @@ async def send_my_daily_summary_message(
     )
 
     return result
+
+
+async def send_my_daily_summary_message(
+    user_id: str,
+    base_time: datetime | None = None,
+):
+    return await send_my_schedule_summary_message(
+        user_id=user_id,
+        base_time=base_time,
+        rule_type="DAILY_SUMMARY",
+        rule_title="오늘 일정 요약",
+    )
 
 
 async def send_test_message(user_id: str):
