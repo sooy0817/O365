@@ -67,4 +67,4 @@ class TeamsConversationRepository:
             self.db.query(TeamsConversationReference)
             .filter(TeamsConversationReference.is_active == True)
             .all()
-        )t
+        )
