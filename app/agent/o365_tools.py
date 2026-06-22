@@ -9,6 +9,8 @@ from app.todo.todo_service import TodoService
 from app.db.database import SessionLocal
 from app.notification.notification_rule_repository import NotificationRuleRepository
 from app.calendar.calendar_schema import Attendee
+from app.lists.lists_service import ListsService
+
 
 
 def to_kst(graph_time: dict) -> Optional[str]:
@@ -111,6 +113,27 @@ def get_tools_for_user(
         )
         events = service.get_this_week_events()
         return to_json([format_event(event) for event in events])
+
+    @tool
+    def get_calendar_events_between(
+        start: str,
+        end: str,
+    ) -> str:
+        """
+        특정 기간의 Outlook Calendar 일정을 조회한다.
+        """
+
+        service = CalendarService(
+            access_token=access_token,
+            ms_user_id=user_id,
+        )
+
+        events = service.get_events_between(
+            start=datetime.fromisoformat(start),
+            end=datetime.fromisoformat(end),
+        )
+
+        return to_json(events)
 
     @tool
     def check_calendar_conflicts(
@@ -479,6 +502,37 @@ def get_tools_for_user(
         finally:
             db.close()
 
+
+
+    lists_service = ListsService(access_token)
+
+    @tool
+    def get_joined_teams():
+        """
+        사용자가 속한 Microsoft Teams 팀 목록을 조회한다.
+        """
+        return lists_service.get_joined_teams()
+
+    @tool
+    def get_team_lists(team_name: str):
+        """
+        특정 Teams 팀에 연결된 Microsoft Lists/SharePoint 목록들을 조회한다.
+        예: team_name='금융AI팀'
+        """
+        return lists_service.get_team_lists(team_name)
+
+    @tool
+    def get_list_items(team_name: str, list_name: str, top: int = 20):
+        """
+        특정 Teams 팀의 Microsoft Lists 목록 항목들을 조회한다.
+        예: team_name='금융AI팀', list_name='목록'
+        """
+        return lists_service.get_list_items(
+            team_name=team_name,
+            list_name=list_name,
+            top=top,
+        )
+
     return [
         get_today_events,
         get_tomorrow_events,
@@ -495,4 +549,8 @@ def get_tools_for_user(
         create_notification_rule,
         disable_notification_by_time,
         disable_notification_by_title,
+        get_joined_teams,
+        get_team_lists,
+        get_list_items,
+        get_calendar_events_between,
     ]

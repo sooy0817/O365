@@ -39,7 +39,24 @@ class TeamsNotificationBot(ActivityHandler):
         user_id = user.aad_object_id or user.id
         tenant_id = self._get_tenant_id(activity)
         text = (activity.text or "").strip()
+        if text in ["로그아웃", "재로그인", "토큰초기화"]:
+            print("[Teams OAuth] sign out requested")
 
+            try:
+                await turn_context.adapter.sign_out_user(
+                    turn_context,
+                    OAUTH_CONNECTION_NAME,
+                )
+                await turn_context.send_activity(
+                    "Microsoft 연결을 초기화했어요. 다시 메시지를 보내면 로그인 카드가 뜰 거예요."
+                )
+            except Exception as e:
+                print("[Teams OAuth] sign_out_user ERROR:", repr(e))
+                await turn_context.send_activity(
+                    "로그아웃 처리 중 오류가 발생했어요. 서버 로그를 확인해 주세요."
+                )
+
+            return
         self._save_conversation(
             user_id=user_id,
             teams_user_id=user.id,
@@ -125,6 +142,8 @@ class TeamsNotificationBot(ActivityHandler):
         # 4. 토큰 있으면 Agent 실행
         access_token = token_response.token
         print("[Teams OAuth] token 획득 성공")
+        print("[ACCESS TOKEN]")
+        print(access_token)
         
         # 기본 08:45 알림 생성
         self._ensure_default_notification(user_id)

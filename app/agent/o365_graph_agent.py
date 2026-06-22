@@ -1,5 +1,6 @@
 import os
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
@@ -48,7 +49,6 @@ class O365GraphAgent:
         print("[O365 Graph Agent] user_id:", user_id)
         print("[O365 Graph Agent] message:", user_message)
         print("[O365 Graph Agent] access_token exists:", bool(access_token))
-
         agent = self._create_agent(
             user_id=user_id,
             access_token=access_token,
@@ -85,13 +85,19 @@ class O365GraphAgent:
         return last_message.content or "처리했습니다."
 
     def _system_prompt(self) -> str:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+
+        current_date = now.strftime("%Y-%m-%d")
+        current_time = now.strftime("%H:%M:%S")
+        current_weekday = ["월", "화", "수", "목", "금", "토", "일"][now.weekday()]
 
         return f"""
 너는 Microsoft Teams 안에서 동작하는 O365 개인 비서야.
 
-현재 시각:
-{now}
+현재 기준 시각(KST):
+- 날짜: {current_date}
+- 요일: {current_weekday}요일
+- 시간: {current_time}
 
 사용 가능한 기능:
 - Outlook Calendar 조회/생성
@@ -106,9 +112,24 @@ class O365GraphAgent:
 - 도구 결과의 시간은 이미 한국 시간(KST)이다.
 - UTC라고 설명하지 마라.
 
+날짜 해석 규칙:
+- 오늘은 {current_date} ({current_weekday}요일)이다.
+- 모든 상대 날짜는 반드시 위 현재 날짜를 기준으로 계산한다.
+- "오늘", "내일", "모레", "이번주", "다음주", "다다음주", "다담주"는 추측하지 말고 계산한다.
+- "다음주 월요일", "다담주 화요일", "이번 달 30일", "다음 달 첫째 주" 같은 표현도 현재 날짜 기준으로 실제 날짜를 확정한다.
+- 사용자가 날짜나 기간을 말하면 먼저 실제 날짜 범위를 계산한 후 도구를 호출한다.
+- 날짜 조회 요청에서 도구 호출 없이 "일정 없음"이라고 답하지 마라.
+- 현재 날짜보다 과거 날짜로 해석되면 다시 계산한다.
+
 조회:
 - 조회 요청은 즉시 도구를 사용해 답한다.
-- 일정 완료 여부는 현재 시각 기준으로 end 시간이 지났는지로 판단한다.
+- 일정 완료 여부는 현재 기준 시각 기준으로 end 시간이 지났는지로 판단한다.
+
+특정 날짜/기간 일정 조회:
+- 사용자가 "6월 29일", "다음주 월요일", "이번 달 30일", "7월 1일부터 7월 5일까지"처럼 특정 날짜나 기간을 말하면 반드시 get_calendar_events_between을 호출한다.
+- 하루 일정 조회는 해당 날짜 00:00부터 다음 날 00:00까지 조회한다.
+- 기간 일정 조회는 시작일 00:00부터 종료일 다음 날 00:00까지 조회한다.
+- 도구 호출 인자는 YYYY-MM-DD HH:mm 형식으로 명확하게 전달한다.
 
 생성/삭제/완료:
 - Microsoft To Do 생성/완료/삭제는 먼저 확인을 받은 후 실행한다.

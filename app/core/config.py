@@ -9,9 +9,11 @@ SCOPES = [
     "User.Read",
     "Calendars.ReadWrite",
     "Calendars.ReadWrite.Shared",
-    "Mail.Read",
+    "Mail.ReadWrite",
     "Mail.Send",
     "Tasks.ReadWrite",
-    "Tasks.ReadWrite.Shared",
+    "Team.ReadBasic.All",
+    "Sites.Read.All",
+    "Sites.ReadWrite.All",
 ]
 CACHE_FILE = "token_cache.bin"
