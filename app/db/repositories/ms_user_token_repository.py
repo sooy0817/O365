@@ -39,3 +39,16 @@ class MsUserTokenRepository:
             .filter(MsUserToken.ms_user_id == ms_user_id)
             .first()
         )
+
+    def delete_by_ms_user_id(self, ms_user_id: str) -> bool:
+        """
+        ms_user_id로 토큰 삭제 (로그아웃용)
+        """
+        token = self.find_by_ms_user_id(ms_user_id)
+        
+        if token:
+            self.db.delete(token)
+            self.db.commit()
+            return True
+        
+        return False

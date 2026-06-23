@@ -1,10 +1,14 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from app.calendar.calendar_router import router as calendar_router
 from app.todo.todo_router import router as todo_router
 from app.teams.teams_router import router as teams_router
 from app.scheduler.teams_schedule_job import start_teams_scheduler
 from app.auth.auth_router import router as auth_router
+from app.lists.lists_router import router as lists_router
+from app.tab.tab_router import router as tab_router
+
 
 app = FastAPI(
     title="O365 Calendar Assistant API",
@@ -14,6 +18,14 @@ app = FastAPI(
             "url": "https://a958-222-233-103-197.ngrok-free.app"
         }
     ],
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -63,3 +75,5 @@ app.include_router(calendar_router)
 app.include_router(todo_router)
 app.include_router(teams_router)
 app.include_router(auth_router)
+app.include_router(lists_router)
+app.include_router(tab_router)

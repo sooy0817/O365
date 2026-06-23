@@ -18,6 +18,9 @@ class GraphAuth:
             "Mail.Send",
             "Tasks.ReadWrite",
             "Tasks.ReadWrite.Shared",
+            "Team.ReadBasic.All",
+            "Sites.Read.All",
+            "Sites.ReadWrite.All",
         ]
 
         self.cache_file = "token_cache.bin"

@@ -21,6 +21,12 @@ SCOPES = [
     "User.Read",
     "Calendars.ReadWrite",
     "Tasks.ReadWrite",
+    "Files.Read.All",
+    "Sites.Read.All",
+    "Team.ReadBasic.All",
+    "Group.Read.All",
+    "Mail.ReadWrite",
+    "Mail.Send",
 ]
 
 
@@ -36,7 +42,6 @@ def build_msal_app(token_cache: msal.SerializableTokenCache | None = None):
         authority=AUTHORITY,
         client_credential=CLIENT_SECRET,
         token_cache=token_cache,
-        http_client=TimeoutSession(),
     )
 
 
@@ -118,3 +123,11 @@ def acquire_access_token(
             db.close()
 
     return result["access_token"], None
+
+
+def get_access_token_by_user_id(ms_user_id: str) -> str | None:
+    """
+    ms_user_id로 access_token 조회 (Teams Bot용 헬퍼 함수)
+    """
+    access_token, error = acquire_access_token(ms_user_id=ms_user_id)
+    return access_token
