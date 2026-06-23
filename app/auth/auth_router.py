@@ -107,76 +107,107 @@ def start():
 
 @router.get("/login")
 def login(link_code: str | None = None):
+    print(f"[AUTH LOGIN] 1. Entered with link_code={link_code}", flush=True)
+    
     state = link_code or str(uuid.uuid4())
+    print(f"[AUTH LOGIN] 2. state={state}", flush=True)
 
     if link_code:
         db = SessionLocal()
         try:
+            print(f"[AUTH LOGIN] 3. Ensuring link_code in DB...", flush=True)
             AuthLinkSessionRepository(db).ensure(link_code)
+            print(f"[AUTH LOGIN] 4. DB ensure completed", flush=True)
+        except Exception as e:
+            print(f"[AUTH LOGIN] ERROR in DB ensure: {e}", flush=True)
+            raise
         finally:
             db.close()
-    print("LOGIN REDIRECT_URI =", REDIRECT_URI, flush=True)
-    auth_url = build_msal_app().get_authorization_request_url(
-        scopes=SCOPES,
-        state=state,
-        redirect_uri=REDIRECT_URI,
-    )
-
-    return RedirectResponse(auth_url)
+    
+    print(f"[AUTH LOGIN] 5. REDIRECT_URI={REDIRECT_URI}", flush=True)
+    
+    try:
+        print(f"[AUTH LOGIN] 6. Building MSAL app...", flush=True)
+        msal_app = build_msal_app()
+        print(f"[AUTH LOGIN] 7. Getting authorization URL...", flush=True)
+        
+        auth_url = msal_app.get_authorization_request_url(
+            scopes=SCOPES,
+            state=state,
+            redirect_uri=REDIRECT_URI,
+        )
+        
+        print(f"[AUTH LOGIN] 8. auth_url={auth_url[:100]}...", flush=True)
+        print(f"[AUTH LOGIN] 9. Returning RedirectResponse", flush=True)
+        
+        return RedirectResponse(auth_url)
+    except Exception as e:
+        print(f"[AUTH LOGIN] ERROR in MSAL: {e}", flush=True)
+        raise
 
 
 @router.get("/callback")
 def callback(request: Request):
+    print("[AUTH CALLBACK] 1. Callback entered", flush=True)
+    
     code = request.query_params.get("code")
     state = request.query_params.get("state")
+    
+    print(f"[AUTH CALLBACK] 2. code={code[:20] if code else None}...", flush=True)
+    print(f"[AUTH CALLBACK] 3. state={state}", flush=True)
 
     if not code:
+        print("[AUTH CALLBACK] ERROR: code is missing", flush=True)
         return {"success": False, "message": "code is missing"}
 
     import msal
 
+    print("[AUTH CALLBACK] 4. Creating token cache", flush=True)
     cache = msal.SerializableTokenCache()
     app = build_msal_app(cache)
 
-    print("AUTH CALLBACK: exchanging authorization code", flush=True)
+    print("[AUTH CALLBACK] 5. Exchanging authorization code", flush=True)
     try:
         result = app.acquire_token_by_authorization_code(
             code,
             scopes=SCOPES,
             redirect_uri=REDIRECT_URI,
         )
+        print("[AUTH CALLBACK] 6. Token exchange completed", flush=True)
     except requests.RequestException as exc:
-        print(f"AUTH CALLBACK: token exchange failed: {exc}", flush=True)
+        print(f"[AUTH CALLBACK] ERROR: token exchange failed: {exc}", flush=True)
         return {
             "success": False,
             "code": "MICROSOFT_TOKEN_REQUEST_FAILED",
             "message": str(exc),
         }
 
-    print("AUTH CALLBACK: token exchange completed", flush=True)
-
     if "access_token" not in result:
+        print(f"[AUTH CALLBACK] ERROR: no access_token in result: {result}", flush=True)
         return {"success": False, "error": result}
 
     claims = result.get("id_token_claims", {})
     ms_user_id = claims.get("oid")
     ms_email = claims.get("preferred_username")
     name = claims.get("name")
+    
+    print(f"[AUTH CALLBACK] 7. ms_user_id={ms_user_id}, email={ms_email}", flush=True)
 
     if not ms_user_id:
+        print("[AUTH CALLBACK] ERROR: Microsoft user id not found", flush=True)
         return {
             "success": False,
             "message": "Microsoft user id was not found.",
             "claims": claims,
         }
 
-    print("AUTH CALLBACK: encrypting token cache", flush=True)
+    print("[AUTH CALLBACK] 8. Encrypting token cache", flush=True)
     encrypted_cache = encrypt_token_cache(cache.serialize())
 
     db = SessionLocal()
     try:
         token_repo = MsUserTokenRepository(db)
-        print("AUTH CALLBACK: saving token cache", flush=True)
+        print("[AUTH CALLBACK] 9. Saving token cache", flush=True)
         token_repo.upsert_token_cache(
             ms_user_id=ms_user_id,
             ms_email=ms_email,
@@ -184,17 +215,25 @@ def callback(request: Request):
             encrypted_token_cache=encrypted_cache,
         )
 
-        print("AUTH CALLBACK: token cache saved", flush=True)
+        print("[AUTH CALLBACK] 10. Token cache saved", flush=True)
 
         if state:
+            print(f"[AUTH CALLBACK] 11. Looking up link_code: {state}", flush=True)
             link_repo = AuthLinkSessionRepository(db)
             link = link_repo.find_by_link_code(state)
+            
+            print(f"[AUTH CALLBACK] 12. link found: {link is not None}", flush=True)
 
             if link:
+                print(f"[AUTH CALLBACK] 13. Linking to ms_user_id", flush=True)
                 link_repo.link_to_ms_user(state, ms_user_id)
+                print(f"[AUTH CALLBACK] 14. Link completed", flush=True)
+            else:
+                print(f"[AUTH CALLBACK] WARNING: link not found for state={state}", flush=True)
     finally:
         db.close()
 
+    print("[AUTH CALLBACK] 15. Returning success response", flush=True)
     return {
         "success": True,
         "message": "Microsoft account connected.",

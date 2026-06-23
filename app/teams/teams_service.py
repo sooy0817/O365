@@ -14,9 +14,6 @@ from app.teams.teams_adapter import adapter, BOT_APP_ID
 from app.teams.teams_conversation_repository import TeamsConversationRepository
 
 
-OAUTH_CONNECTION_NAME = "O365Connection"
-
-
 RULE_TYPE_LABELS = {
     "DAILY_SUMMARY": "📅 오늘 일정 요약",
     "REMAINING_SCHEDULE": "⏰ 남은 일정 알림",
@@ -203,12 +200,11 @@ async def send_my_schedule_summary_message(
     }
 
     async def callback(turn_context: TurnContext):
-        token_response = await turn_context.adapter.get_user_token(
-            turn_context,
-            OAUTH_CONNECTION_NAME,
-        )
+        from app.auth.ms_graph_token_service import get_access_token_by_user_id
+        
+        access_token = get_access_token_by_user_id(user_id)
 
-        if not token_response or not token_response.token:
+        if not access_token:
             await turn_context.send_activity(
                 "Microsoft 계정 연결이 필요해요. Teams에서 먼저 로그인해 주세요."
             )
@@ -217,7 +213,7 @@ async def send_my_schedule_summary_message(
             return
 
         service = CalendarService(
-            access_token=token_response.token,
+            access_token=access_token,
             ms_user_id=user_id,
         )
 

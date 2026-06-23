@@ -2,25 +2,78 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app.agent.o365_graph_agent import O365GraphAgent
+from app.auth.link_code_service import make_login_url
+from app.auth.ms_graph_token_service import acquire_access_token
+from app.db.database import SessionLocal
+from app.db.repositories.auth_link_session_repository import AuthLinkSessionRepository
 
 router = APIRouter(prefix="/tab", tags=["tab"])
 
 agent = O365GraphAgent()
 
-TEST_ACCESS_TOKEN = """eyJ0eXAiOiJKV1QiLCJub25jZSI6IjJ2aUZ2NW9ZR1ByOUw0TmZIYXo2U2FQOW1jNEh2T0tpTjh3WFFXT0F3ejAiLCJhbGciOiJSUzI1NiIsIng1dCI6IndoMDZzRWt6TEhKNXNOTmFVeVJZMl82TzhLMCIsImtpZCI6IndoMDZzRWt6TEhKNXNOTmFVeVJZMl82TzhLMCJ9.eyJhdWQiOiJodHRwczovL2dyYXBoLm1pY3Jvc29mdC5jb20iLCJpc3MiOiJodHRwczovL3N0cy53aW5kb3dzLm5ldC9mYzQzNGI1NC0wOWExLTQ2OGUtYjIxMS0wNTk2ODAzMWJlNzAvIiwiaWF0IjoxNzgyMTA3NjEzLCJuYmYiOjE3ODIxMDc2MTMsImV4cCI6MTc4MjExMzA5MSwiYWNjdCI6MCwiYWNyIjoiMSIsImFjcnMiOlsicDEiLCJwZmRyIl0sImFpbyI6IkFaUUFhLzhjQUFBQXArVjllMEYrS0NUMXFFUTNYQ0RQZS9jMTNuMzFyMTNQeXRSNlpMSnExNENvYUNTRnJucnhySTlwUlNWbDZXU1lqTzZENjh6SVdBcGNhUVdXQ0pEZ0doeWlOeW9HMWpZMlhNWTc5ejNiY1lIMkRVaC9YWXphVWE2enp4eVdyQzMvbzBzTnRLbnR1SnVKQ0RXa3lxaDVUVXRQaWRJMVJQczhFaUVTMW5Kcmk4UExOdzVKL2N2T1VFS0lpdlFHV0p0UCIsImFtciI6WyJwd2QiLCJtZmEiXSwiYXBwX2Rpc3BsYXluYW1lIjoiRGF0YXNvbHV0aW9uMzY1IiwiYXBwaWQiOiI2NjIxNDExOS04YWRjLTRmOWMtOWRiNi0yYzI4MWUxNTU4NzQiLCJhcHBpZGFjciI6IjEiLCJmYW1pbHlfbmFtZSI6Iuq5gCIsImdpdmVuX25hbWUiOiLsiJjsl7AiLCJpZHR5cCI6InVzZXIiLCJpcGFkZHIiOiIyMjIuMjMzLjEwMy4xOTciLCJuYW1lIjoi6rmAIOyImOyXsCIsIm9pZCI6Ijk5ZGI5M2E5LTA0NzEtNDdhZi05NTU0LTQ0ZTEyZGM4OWQ0YyIsInBsYXRmIjoiMyIsInB1aWQiOiIxMDAzMjAwNUZEM0QyNzI5IiwicmgiOiIxLkFYQUFWRXREX0tFSmprYXlFUVdXZ0RHLWNBTUFBQUFBQUFBQXdBQUFBQUFBQUFBQUFHVndBQS4iLCJzY3AiOiJDYWxlbmRhcnMuUmVhZFdyaXRlIENhbGVuZGFycy5SZWFkV3JpdGUuU2hhcmVkIEdyb3VwLlJlYWRXcml0ZS5BbGwgTWFpbC5SZWFkV3JpdGUgTWFpbC5TZW5kIG9mZmxpbmVfYWNjZXNzIG9wZW5pZCBwcm9maWxlIFNpdGVzLlJlYWQuQWxsIFNpdGVzLlJlYWRXcml0ZS5BbGwgVGFza3MuUmVhZFdyaXRlIFRlYW0uUmVhZEJhc2ljLkFsbCBVc2VyLlJlYWQiLCJzaWQiOiIwMDVlZjBjYS00ZGI5LTcxZDQtNWU3NS1kNWVmMWE5ODE0YzYiLCJzaWduaW5fc3RhdGUiOlsia21zaSJdLCJzdWIiOiJKbmZlWUV0S2dLcjdzUXVsMGcyZ3RkZkxNTjdSQnluM0t4ZmZZOUFIRmFJIiwidGVuYW50X3JlZ2lvbl9zY29wZSI6IkFTIiwidGlkIjoiZmM0MzRiNTQtMDlhMS00NjhlLWIyMTEtMDU5NjgwMzFiZTcwIiwidW5pcXVlX25hbWUiOiJ1bmlzeXMxMjM0QGRhdGFzb2x1dGlvbi5wcm8iLCJ1cG4iOiJ1bmlzeXMxMjM0QGRhdGFzb2x1dGlvbi5wcm8iLCJ1dGkiOiJFOFR4aGFTMl9rU1lzbWZzanlZY0FBIiwidmVyIjoiMS4wIiwid2lkcyI6WyJmMDIzZmQ4MS1hNjM3LTRiNTYtOTVmZC03OTFhYzAyMjYwMzMiLCI2MmU5MDM5NC02OWY1LTQyMzctOTE5MC0wMTIxNzcxNDVlMTAiLCIyOTIzMmNkZi05MzIzLTQyZmQtYWRlMi0xZDA5N2FmM2U0ZGUiLCI3Mjk4MjdlMy05YzE0LTQ5ZjctYmIxYi05NjA4ZjE1NmJiYjgiLCI2OTA5MTI0Ni0yMGU4LTRhNTYtYWE0ZC0wNjYwNzViMmE3YTgiLCJmMmVmOTkyYy0zYWZiLTQ2YjktYjdjZi1hMTI2ZWU3NGM0NTEiLCJmZTkzMGJlNy01ZTYyLTQ3ZGItOTFhZi05OGMzYTQ5YTM4YjEiLCJmMjhhMWY1MC1mNmU3LTQ1NzEtODE4Yi02YTEyZjJhZjZiNmMiLCIyNzQ2MDg4My0xZGYxLTQ2OTEtYjAzMi0zYjc5NjQzZTVlNjMiLCJkMjU2MmVkZS03NGRiLTQ1N2UtYTdiNi01NDRlMjM2ZWJiNjEiLCJiNzlmYmY0ZC0zZWY5LTQ2ODktODE0My03NmIxOTRlODU1MDkiXSwieG1zX2FjZCI6MTc4MTc2MDAyNiwieG1zX2FjdF9mY3QiOiI5IDMiLCJ4bXNfZnRkIjoiemZQQ3hlbjByejBlRUREVVF1Ym8tbHJGUnFNS1llLWlyX0JiWUI0ck9xUUJZWE5wWVhOdmRYUm9aV0Z6ZEMxa2MyMXoiLCJ4bXNfaWRyZWwiOiIyMCAxIiwieG1zX3BmdGV4cCI6MTc4MjE5OTQ5MSwieG1zX3N1Yl9mY3QiOiIzIDE2IiwieG1zX3RjZHQiOjE2MTYyMzQ1NjMsInhtc190bnRfZmN0IjoiMyAxOCJ9.mX4EfAlB1T-zAgNQl8CYmjpVD08eB-TZWaotIOzwJpQNchuuOks16YacnRcfaA8NpfJVHczCGT3ebHz2bxtagllfDYoc0dObR1ygOMQYKmUdCULdglSZdwyGmU6wphpPrr8O7BXbl8mxt-AaAwxquGL9qN_xM4Laz9q_rDnvjpzWfwDEnBYU_T0e3aENbd55swgRQhloiudSLK0aF-Nct9EFukcLwD4eXk-PUUJIIANmj1AoJ0DOR6z9x23zDvT55qCwzd3tC27_TxNUHdyW_EJQk4-6Akp2UFUFbFcHqfrpJe3otP6cuM8xNU6NU03WUnBhf0x0b0hmXVATXgmp2g"""
-
 
 class ChatRequest(BaseModel):
-    user_id: str
+    link_code: str
     message: str
 
 
 @router.post("/chat")
 async def chat(request: ChatRequest):
+    # link_code로 access_token 획득
+    access_token, error = acquire_access_token(link_code=request.link_code)
+    
+    if error or not access_token:
+        # 인증 실패 시 로그인 URL 생성
+        login_url = make_login_url(request.link_code)
+        
+        return {
+            "reply": {
+                "success": False,
+                "payload": {
+                    "type": "auth_required",
+                    "title": "Microsoft 365 로그인 필요",
+                    "message": "로그인이 만료되었거나 인증되지 않았습니다.",
+                    "data": {
+                        "login_url": login_url,
+                        "link_code": request.link_code,
+                    },
+                },
+                "error": str(error.get("message", "Authentication required")) if error else "No access token",
+            }
+        }
+    
+    # link_code로 ms_user_id 조회
+    db = SessionLocal()
+    try:
+        repo = AuthLinkSessionRepository(db)
+        session = repo.find_by_link_code(request.link_code)
+        
+        if not session or not session.ms_user_id:
+            return {
+                "reply": {
+                    "success": False,
+                    "payload": {
+                        "type": "auth_required",
+                        "title": "Microsoft 365 로그인 필요",
+                        "message": "사용자 정보를 찾을 수 없습니다.",
+                        "data": {
+                            "login_url": make_login_url(request.link_code),
+                            "link_code": request.link_code,
+                        },
+                    },
+                    "error": "User not found",
+                }
+            }
+        
+        user_id = session.ms_user_id
+    finally:
+        db.close()
+
+    # Agent 실행
     reply = await agent.run(
-        user_id=request.user_id,
+        user_id=user_id,
         user_message=request.message,
-        access_token=TEST_ACCESS_TOKEN,
+        access_token=access_token,
     )
 
     return {"reply": reply}

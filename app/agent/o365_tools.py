@@ -1,4 +1,3 @@
-import json
 from datetime import datetime, timedelta, time
 from typing import Optional
 
@@ -10,6 +9,7 @@ from app.db.database import SessionLocal
 from app.notification.notification_rule_repository import NotificationRuleRepository
 from app.calendar.calendar_schema import Attendee
 from app.lists.lists_service import ListsService
+from app.agent.o365_response import build_tool_response
 
 
 
@@ -32,7 +32,7 @@ def to_kst(graph_time: dict) -> Optional[str]:
 def format_event(event: dict) -> dict:
     return {
         "id": event.get("id"),
-        "subject": event.get("subject", "제목 없음"),
+        "title": event.get("subject", "제목 없음"),
         "start": to_kst(event.get("start", {})),
         "end": to_kst(event.get("end", {})),
         "location": event.get("location", {}).get("displayName"),
@@ -67,8 +67,7 @@ def format_notification_rule(rule) -> dict:
     }
 
 
-def to_json(data) -> str:
-    return json.dumps(data, ensure_ascii=False, default=str)
+
 
 
 def _validate_graph_id(list_id: str, task_id: str):
@@ -92,7 +91,14 @@ def get_tools_for_user(
             ms_user_id=user_id,
         )
         events = service.get_today_events()
-        return to_json([format_event(event) for event in events])
+        
+        return build_tool_response(
+            type_="calendar_list",
+            title="오늘 일정",
+            data={
+                "events": [format_event(event) for event in events],
+            },
+        )
 
     @tool
     def get_tomorrow_events() -> str:
@@ -102,7 +108,14 @@ def get_tools_for_user(
             ms_user_id=user_id,
         )
         events = service.get_tomorrow_events()
-        return to_json([format_event(event) for event in events])
+        
+        return build_tool_response(
+            type_="calendar_list",
+            title="내일 일정",
+            data={
+                "events": [format_event(event) for event in events],
+            },
+        )
 
     @tool
     def get_this_week_events() -> str:
@@ -112,7 +125,14 @@ def get_tools_for_user(
             ms_user_id=user_id,
         )
         events = service.get_this_week_events()
-        return to_json([format_event(event) for event in events])
+        
+        return build_tool_response(
+            type_="calendar_list",
+            title="이번 주 일정",
+            data={
+                "events": [format_event(event) for event in events],
+            },
+        )
 
     @tool
     def get_calendar_events_between(
@@ -133,7 +153,13 @@ def get_tools_for_user(
             end=datetime.fromisoformat(end),
         )
 
-        return to_json(events)
+        return build_tool_response(
+            type_="calendar_list",
+            title=f"{start} ~ {end} 일정",
+            data={
+                "events": [format_event(event) for event in events],
+            },
+        )
 
     @tool
     def check_calendar_conflicts(
@@ -168,23 +194,28 @@ def get_tools_for_user(
             attendees=attendee_objs,
         )
 
-        return to_json({
-            "success": True,
-            "status": result["status"],
-            "title": result["title"],
-            "start": result["start"],
-            "end": result["end"],
-            "description": result["description"],
-            "attendees": result["attendees"],
-            "conflicts": [
-                {
-                    "subject": item.get("subject"),
-                    "start": to_kst(item.get("start", {})),
-                    "end": to_kst(item.get("end", {})),
-                }
-                for item in result["conflicts"]
-            ],
-        })
+        return build_tool_response(
+            type_="calendar_conflict",
+            title="일정 충돌 확인",
+            data={
+                "status": result["status"],
+                "event": {
+                    "title": result["title"],
+                    "start": result["start"],
+                    "end": result["end"],
+                    "description": result["description"],
+                    "attendees": result["attendees"],
+                },
+                "conflicts": [
+                    {
+                        "subject": item.get("subject"),
+                        "start": to_kst(item.get("start", {})),
+                        "end": to_kst(item.get("end", {})),
+                    }
+                    for item in result["conflicts"]
+                ],
+            },
+        )
 
     @tool
     def create_calendar_event(
@@ -218,24 +249,30 @@ def get_tools_for_user(
         )
 
         if conflicts:
-            return to_json({
-                "success": False,
-                "status": "CONFLICT",
-                "message": "이미 해당 시간대에 일정이 있습니다.",
-                "title": title,
-                "start": start,
-                "end": end,
-                "description": description,
-                "attendees": attendees,
-                "conflicts": [
-                    {
-                        "subject": item.get("subject"),
-                        "start": item.get("start", {}).get("dateTime"),
-                        "end": item.get("end", {}).get("dateTime"),
-                    }
-                    for item in conflicts
-                ],
-            })
+            return build_tool_response(
+                type_="calendar_conflict",
+                title="일정 충돌",
+                message="이미 해당 시간대에 일정이 있습니다.",
+                success=False,
+                data={
+                    "status": "CONFLICT",
+                    "event": {
+                        "title": title,
+                        "start": start,
+                        "end": end,
+                        "description": description,
+                        "attendees": attendees,
+                    },
+                    "conflicts": [
+                        {
+                            "subject": item.get("subject"),
+                            "start": to_kst(item.get("start", {})),
+                            "end": to_kst(item.get("end", {})),
+                        }
+                        for item in conflicts
+                    ],
+                },
+            )
 
         event = service.create_event(
             title=title,
@@ -246,7 +283,13 @@ def get_tools_for_user(
             create_todo=True,
         )
 
-        return to_json(format_event(event))
+        return build_tool_response(
+            type_="calendar_event_created",
+            title="일정 생성 완료",
+            data={
+                "event": format_event(event),
+            },
+        )
 
     @tool
     def force_create_calendar_event(
@@ -282,7 +325,13 @@ def get_tools_for_user(
             create_todo=True,
         )
 
-        return to_json(format_event(event))
+        return build_tool_response(
+            type_="calendar_event_created",
+            title="일정 생성 완료 (강제)",
+            data={
+                "event": format_event(event),
+            },
+        )
 
     @tool
     def get_todo_lists() -> str:
@@ -291,7 +340,15 @@ def get_tools_for_user(
             access_token=access_token,
             ms_user_id=user_id,
         )
-        return to_json(service.get_lists())
+        lists = service.get_lists()
+        
+        return build_tool_response(
+            type_="todo_lists",
+            title="To Do 목록",
+            data={
+                "lists": lists,
+            },
+        )
 
     @tool
     def get_today_todos() -> str:
@@ -304,7 +361,14 @@ def get_tools_for_user(
             ms_user_id=user_id,
         )
         tasks = service.get_today_tasks()
-        return to_json([format_todo(task) for task in tasks])
+        
+        return build_tool_response(
+            type_="todo_list",
+            title="오늘 마감 작업",
+            data={
+                "tasks": [format_todo(task) for task in tasks],
+            },
+        )
 
     @tool
     def create_todo(
@@ -326,7 +390,13 @@ def get_tools_for_user(
             reminder_minutes=reminder_minutes,
         )
 
-        return to_json(format_todo(task))
+        return build_tool_response(
+            type_="todo_created",
+            title="To Do 작업 생성 완료",
+            data={
+                "task": format_todo(task),
+            },
+        )
 
     @tool
     def complete_todo(list_id: str, task_id: str) -> str:
@@ -341,11 +411,17 @@ def get_tools_for_user(
             ms_user_id=user_id,
         )
 
-        return to_json(
-            service.complete_task(
-                list_id=list_id,
-                task_id=task_id,
-            )
+        result = service.complete_task(
+            list_id=list_id,
+            task_id=task_id,
+        )
+
+        return build_tool_response(
+            type_="todo_completed",
+            title="To Do 작업 완료",
+            data={
+                "result": result,
+            },
         )
 
     @tool
@@ -361,11 +437,17 @@ def get_tools_for_user(
             ms_user_id=user_id,
         )
 
-        return to_json(
-            service.delete_task(
-                list_id=list_id,
-                task_id=task_id,
-            )
+        result = service.delete_task(
+            list_id=list_id,
+            task_id=task_id,
+        )
+
+        return build_tool_response(
+            type_="todo_deleted",
+            title="To Do 작업 삭제 완료",
+            data={
+                "result": result,
+            },
         )
 
     @tool
@@ -376,7 +458,14 @@ def get_tools_for_user(
         try:
             repo = NotificationRuleRepository(db)
             rules = repo.find_by_user_id(user_id)
-            return to_json([format_notification_rule(rule) for rule in rules])
+            
+            return build_tool_response(
+                type_="notification_list",
+                title="알림 설정 목록",
+                data={
+                    "rules": [format_notification_rule(rule) for rule in rules],
+                },
+            )
 
         finally:
             db.close()
@@ -421,7 +510,13 @@ def get_tools_for_user(
                 is_default=False,
             )
 
-            return to_json(format_notification_rule(rule))
+            return build_tool_response(
+                type_="notification_created",
+                title="알림 설정 생성 완료",
+                data={
+                    "rule": format_notification_rule(rule),
+                },
+            )
 
         finally:
             db.close()
@@ -447,21 +542,26 @@ def get_tools_for_user(
             )
 
             if not rules:
-                return to_json({
-                    "success": False,
-                    "message": f"{send_time} 알림을 찾을 수 없습니다.",
-                })
+                return build_tool_response(
+                    type_="notification_disabled",
+                    title="알림 비활성화 실패",
+                    message=f"{send_time} 알림을 찾을 수 없습니다.",
+                    success=False,
+                )
 
             disabled = repo.deactivate_rules(rules)
 
-            return to_json({
-                "success": True,
-                "message": f"{send_time} 알림 {len(disabled)}개를 껐습니다.",
-                "disabled_rules": [
-                    format_notification_rule(rule)
-                    for rule in disabled
-                ],
-            })
+            return build_tool_response(
+                type_="notification_disabled",
+                title="알림 비활성화 완료",
+                message=f"{send_time} 알림 {len(disabled)}개를 껐습니다.",
+                data={
+                    "disabled_rules": [
+                        format_notification_rule(rule)
+                        for rule in disabled
+                    ],
+                },
+            )
 
         finally:
             db.close()
@@ -483,21 +583,26 @@ def get_tools_for_user(
             )
 
             if not rules:
-                return to_json({
-                    "success": False,
-                    "message": f"'{keyword}' 알림을 찾을 수 없습니다.",
-                })
+                return build_tool_response(
+                    type_="notification_disabled",
+                    title="알림 비활성화 실패",
+                    message=f"'{keyword}' 알림을 찾을 수 없습니다.",
+                    success=False,
+                )
 
             disabled = repo.deactivate_rules(rules)
 
-            return to_json({
-                "success": True,
-                "message": f"'{keyword}' 알림 {len(disabled)}개를 껐습니다.",
-                "disabled_rules": [
-                    format_notification_rule(rule)
-                    for rule in disabled
-                ],
-            })
+            return build_tool_response(
+                type_="notification_disabled",
+                title="알림 비활성화 완료",
+                message=f"'{keyword}' 알림 {len(disabled)}개를 껐습니다.",
+                data={
+                    "disabled_rules": [
+                        format_notification_rule(rule)
+                        for rule in disabled
+                    ],
+                },
+            )
 
         finally:
             db.close()
@@ -511,7 +616,15 @@ def get_tools_for_user(
         """
         사용자가 속한 Microsoft Teams 팀 목록을 조회한다.
         """
-        return lists_service.get_joined_teams()
+        teams = lists_service.get_joined_teams()
+        
+        return build_tool_response(
+            type_="teams_list",
+            title="참여 중인 Teams 목록",
+            data={
+                "teams": teams,
+            },
+        )
 
     @tool
     def get_team_lists(team_name: str):
@@ -519,7 +632,13 @@ def get_tools_for_user(
         특정 Teams 팀에 연결된 Microsoft Lists/SharePoint 목록들을 조회한다.
         예: team_name='금융AI팀'
         """
-        return lists_service.get_team_lists(team_name)
+        result = lists_service.get_team_lists(team_name)
+        
+        return build_tool_response(
+            type_="team_lists",
+            title=f"{team_name} Lists 목록",
+            data=result,
+        )
 
     @tool
     def get_list_items(team_name: str, list_name: str, top: int = 20):
@@ -527,10 +646,16 @@ def get_tools_for_user(
         특정 Teams 팀의 Microsoft Lists 목록 항목들을 조회한다.
         예: team_name='금융AI팀', list_name='목록'
         """
-        return lists_service.get_list_items(
+        result = lists_service.get_list_items(
             team_name=team_name,
             list_name=list_name,
             top=top,
+        )
+        
+        return build_tool_response(
+            type_="list_items",
+            title=f"{team_name} - {list_name} 항목",
+            data=result,
         )
 
     return [
