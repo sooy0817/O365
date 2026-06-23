@@ -13,28 +13,6 @@ from app.agent.tools.formatters import (
 ROOT = Path(__file__).parents[1]
 TOOLS_DIR = ROOT / "app" / "agent" / "tools"
 
-EXPECTED_TOOL_ORDER = [
-    "get_today_events",
-    "get_tomorrow_events",
-    "get_this_week_events",
-    "check_calendar_conflicts",
-    "create_calendar_event",
-    "force_create_calendar_event",
-    "get_todo_lists",
-    "get_today_todos",
-    "create_todo",
-    "complete_todo",
-    "delete_todo",
-    "get_notification_rules",
-    "create_notification_rule",
-    "disable_notification_by_time",
-    "disable_notification_by_title",
-    "get_joined_teams",
-    "get_team_lists",
-    "get_list_items",
-    "get_calendar_events_between",
-]
-
 EXPECTED_CALENDAR_AGENT_TOOLS = [
     "get_today_events",
     "get_tomorrow_events",
@@ -61,17 +39,27 @@ EXPECTED_DOMAIN_TOOLS = {
         "create_todo",
         "complete_todo",
         "delete_todo",
+        "prepare_create_todo",
+        "prepare_complete_todo",
+        "prepare_delete_todo",
     },
     "notification_tools.py": {
         "get_notification_rules",
         "create_notification_rule",
         "disable_notification_by_time",
         "disable_notification_by_title",
+        "prepare_create_notification_rule",
+        "prepare_disable_notification_by_time",
+        "prepare_disable_notification_by_title",
     },
     "lists_tools.py": {
         "get_joined_teams",
         "get_team_lists",
         "get_list_items",
+    },
+    "document_tools.py": {
+        "search_documents",
+        "get_document_text",
     },
 }
 
@@ -84,12 +72,16 @@ EXPECTED_PAYLOAD_TYPES = {
     "todo_created",
     "todo_completed",
     "todo_deleted",
+    "todo_confirm_required",
     "notification_list",
     "notification_created",
     "notification_disabled",
+    "notification_confirm_required",
     "teams_list",
     "team_lists",
     "list_items",
+    "document_search",
+    "document_content",
 }
 
 EXPECTED_TOOL_PARAMETERS = {
@@ -123,6 +115,8 @@ EXPECTED_TOOL_PARAMETERS = {
     "get_joined_teams": [],
     "get_team_lists": ["team_name"],
     "get_list_items": ["team_name", "list_name", "top"],
+    "search_documents": ["query", "top"],
+    "get_document_text": ["drive_id", "item_id", "file_name", "max_chars"],
 }
 
 
@@ -131,6 +125,10 @@ def parse(path: Path) -> ast.Module:
 
 
 class ToolModuleBoundaryTests(unittest.TestCase):
+    def test_legacy_single_agent_files_are_removed(self):
+        self.assertFalse((ROOT / "app" / "agent" / "o365_graph_agent.py").exists())
+        self.assertFalse((ROOT / "app" / "agent" / "o365_tools.py").exists())
+
     def test_each_domain_owns_the_expected_decorated_tools(self):
         for filename, expected_names in EXPECTED_DOMAIN_TOOLS.items():
             tree = parse(TOOLS_DIR / filename)
@@ -144,25 +142,6 @@ class ToolModuleBoundaryTests(unittest.TestCase):
                 )
             }
             self.assertEqual(actual_names, expected_names, filename)
-
-    def test_compatibility_aggregator_preserves_tool_order(self):
-        tree = parse(ROOT / "app" / "agent" / "o365_tools.py")
-        function = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "get_tools_for_user"
-        )
-        return_node = next(
-            node for node in function.body if isinstance(node, ast.Return)
-        )
-        actual_order = [
-            item.slice.value
-            for item in return_node.value.elts
-            if isinstance(item, ast.Subscript)
-            and isinstance(item.slice, ast.Constant)
-        ]
-
-        self.assertEqual(actual_order, EXPECTED_TOOL_ORDER)
 
     def test_calendar_agent_receives_only_calendar_tools(self):
         tree = parse(TOOLS_DIR / "calendar_tools.py")
@@ -215,6 +194,7 @@ class ToolModuleBoundaryTests(unittest.TestCase):
             "todo_tools.py": {"app.todo"},
             "notification_tools.py": {"app.notification", "app.db"},
             "lists_tools.py": {"app.lists"},
+            "document_tools.py": {"app.document"},
         }
 
         for filename, allowed_prefixes in allowed_service_imports.items():

@@ -31,12 +31,16 @@ class AgentContractTests(unittest.TestCase):
             "todo_created",
             "todo_completed",
             "todo_deleted",
+            "todo_confirm_required",
             "notification_list",
             "notification_created",
             "notification_disabled",
+            "notification_confirm_required",
             "teams_list",
             "team_lists",
             "list_items",
+            "document_search",
+            "document_content",
         }
 
         self.assertEqual({item.value for item in PayloadType}, expected_types)

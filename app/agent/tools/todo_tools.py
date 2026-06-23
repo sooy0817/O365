@@ -8,6 +8,16 @@ from app.agent.tools.formatters import format_todo
 from app.todo.todo_service import TodoService
 
 
+TODO_EXECUTION_TOOL_NAMES = {"create_todo", "complete_todo", "delete_todo"}
+TODO_AGENT_TOOL_NAMES = (
+    "get_todo_lists",
+    "get_today_todos",
+    "prepare_create_todo",
+    "prepare_complete_todo",
+    "prepare_delete_todo",
+)
+
+
 def _validate_graph_id(list_id: str, task_id: str):
     if list_id.strip().isdigit() or task_id.strip().isdigit():
         raise ValueError(
@@ -135,11 +145,93 @@ def create_todo_tools(user_id: str, access_token: str) -> dict[str, object]:
             },
         )
 
+    @tool
+    def prepare_create_todo(
+        title: str,
+        due_datetime: str,
+        description: str = "",
+        reminder_minutes: Optional[int] = None,
+    ) -> str:
+        """To Do 생성 내용을 검증하고 사용자 승인용 payload를 만든다."""
+        datetime.fromisoformat(due_datetime)
+        arguments = {
+            "title": title,
+            "due_datetime": due_datetime,
+            "description": description,
+            "reminder_minutes": reminder_minutes,
+        }
+        return build_tool_response(
+            type_="todo_confirm_required",
+            title="To Do 생성 확인",
+            message="이 내용으로 To Do를 생성할까요?",
+            data={
+                "operation": "create",
+                "task": arguments,
+                "pending_action": {
+                    "action": "create_todo",
+                    "arguments": arguments,
+                },
+            },
+        )
+
+    @tool
+    def prepare_complete_todo(
+        list_id: str,
+        task_id: str,
+        title: str = "",
+    ) -> str:
+        """선택한 To Do 완료 작업의 사용자 승인용 payload를 만든다."""
+        _validate_graph_id(list_id, task_id)
+        arguments = {"list_id": list_id, "task_id": task_id}
+        return build_tool_response(
+            type_="todo_confirm_required",
+            title="To Do 완료 확인",
+            message=f"'{title or task_id}' 작업을 완료 처리할까요?",
+            data={
+                "operation": "complete",
+                "task": {"title": title, **arguments},
+                "pending_action": {
+                    "action": "complete_todo",
+                    "arguments": arguments,
+                },
+            },
+        )
+
+    @tool
+    def prepare_delete_todo(
+        list_id: str,
+        task_id: str,
+        title: str = "",
+    ) -> str:
+        """선택한 To Do 삭제 작업의 사용자 승인용 payload를 만든다."""
+        _validate_graph_id(list_id, task_id)
+        arguments = {"list_id": list_id, "task_id": task_id}
+        return build_tool_response(
+            type_="todo_confirm_required",
+            title="To Do 삭제 확인",
+            message=f"'{title or task_id}' 작업을 삭제할까요?",
+            data={
+                "operation": "delete",
+                "task": {"title": title, **arguments},
+                "pending_action": {
+                    "action": "delete_todo",
+                    "arguments": arguments,
+                },
+            },
+        )
+
     return {
         "get_todo_lists": get_todo_lists,
         "get_today_todos": get_today_todos,
         "create_todo": create_todo,
         "complete_todo": complete_todo,
         "delete_todo": delete_todo,
+        "prepare_create_todo": prepare_create_todo,
+        "prepare_complete_todo": prepare_complete_todo,
+        "prepare_delete_todo": prepare_delete_todo,
     }
 
+
+def get_todo_tools_for_user(user_id: str, access_token: str) -> list[object]:
+    tools = create_todo_tools(user_id, access_token)
+    return [tools[name] for name in TODO_AGENT_TOOL_NAMES]

@@ -64,21 +64,27 @@ export default function PayloadRenderer({ response }) {
       return <TodoCompletedRenderer payload={response} />;
     case "TODO_DELETED":
       return <TodoDeletedRenderer payload={response} />;
+    case "TODO_CONFIRM_REQUIRED":
+      return <TodoCreatedRenderer payload={response} />;
     case "NOTIFICATION_LIST":
       return <NotificationListRenderer payload={response} />;
     case "NOTIFICATION_CREATED":
       return <NotificationCreatedRenderer payload={response} />;
     case "NOTIFICATION_DISABLED":
       return <NotificationDisabledRenderer payload={response} />;
+    case "NOTIFICATION_CONFIRM_REQUIRED":
+      return <NotificationCreatedRenderer payload={response} />;
     case "TEAMS_LIST":
       return <TeamsListRenderer payload={response} />;
     case "TEAM_LISTS":
       return <TeamListsRenderer payload={response} />;
     case "LIST_ITEMS":
       return <ListItemsRenderer payload={response} />;
+    case "DOCUMENT_SEARCH":
+    case "DOCUMENT_CONTENT":
+      return <GenericRenderer payload={response} />;
     default:
       console.log("UNMATCHED TYPE:", response.type, response);
       return <GenericRenderer payload={response} />;
   }
 }
-

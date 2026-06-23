@@ -14,8 +14,7 @@ class TeamsCommandRouter:
         access_token: str,
         conversation_id: str | None = None,
     ) -> str:
-        print("[Teams Command Router] graph agent start")
-        print("[Teams Command Router] access_token exists:", bool(access_token))
+        print("[Teams Command Router] orchestrator start")
 
         reply = await self.agent.run(
             user_id=user_id,

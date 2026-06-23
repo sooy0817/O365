@@ -22,6 +22,9 @@ def build_router_prompt(active_domain: AgentDomain | None = None) -> str:
 - "완료된 할 일", "To Do 완료"는 TODO다.
 - 팀의 목록이나 List 항목을 보여달라는 요청은 LISTS다.
 - 목록 안의 문서 내용을 분석해 달라는 요청은 DOCUMENT다.
+- Teams/SharePoint List의 행, 항목, 컬럼 조회는 LISTS다.
+- 파일 이름으로 문서를 찾거나 문서 본문을 요약·비교·분석하는 요청은 DOCUMENT다.
+- "완료된 일정"은 CALENDAR이고 "완료된 할 일" 또는 "완료된 To Do"만 TODO다.
 - 짧은 승인 응답이나 번호 선택은 현재 활성 도메인의 후속 요청일 수 있다.
 - 현재 활성 도메인이 있더라도 사용자가 새 도메인을 명시하면 새 요청을 우선한다.
 
@@ -29,4 +32,3 @@ def build_router_prompt(active_domain: AgentDomain | None = None) -> str:
 
 반드시 RouteDecision 스키마에 맞는 구조화 결과만 반환한다.
 """.strip()
-

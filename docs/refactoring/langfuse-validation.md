@@ -75,7 +75,6 @@ LANGFUSE_ID_SALT=private-random-value
 
 - 첫 Router 실제 실행: 11/12 통과
 - 발견한 문제: `응, 진행해줘`가 GENERAL로 분류됨
-- 승인 문장 정규화 적용 후: 12/12 통과
+- 자연어 승인 판별기를 적용한 뒤에도 Router fixture: 12/12 통과
 - 실제 `오늘 일정 알려줘`: Calendar Router/Agent/Tool 전체 경로 성공
 - Langfuse 원격 전송: 프로젝트 키 미설정으로 보류
-

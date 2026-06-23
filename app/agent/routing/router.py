@@ -5,7 +5,6 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 
 from app.agent.contracts import AgentDomain, RouteDecision, RouteSource
-from app.agent.routing.follow_up import is_calendar_follow_up
 from app.agent.routing.router_prompt import build_router_prompt
 from app.observability.langfuse_tracing import get_langchain_config
 
@@ -26,17 +25,6 @@ class O365Router:
         user_message: str,
         active_domain: AgentDomain | None = None,
     ) -> RouteDecision:
-        if (
-            active_domain == AgentDomain.CALENDAR
-            and is_calendar_follow_up(user_message)
-        ):
-            return RouteDecision(
-                domain=AgentDomain.CALENDAR,
-                confidence=1.0,
-                reason="Calendar 대화의 짧은 후속 응답",
-                source=RouteSource.ACTIVE_DOMAIN,
-            )
-
         result = await self.classifier.ainvoke(
             [
                 ("system", build_router_prompt(active_domain=active_domain)),

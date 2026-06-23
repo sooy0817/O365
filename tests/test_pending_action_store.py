@@ -41,6 +41,19 @@ class PendingActionStoreTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIsNone(store.claim("conversation", now=now))
 
+    def test_expired_status_is_reported_once(self):
+        now = datetime.now(timezone.utc)
+        store = PendingActionStore()
+        store.put("conversation", make_action(now, expires_in_seconds=-1))
+
+        action, expired = store.get_with_status("conversation", now=now)
+        next_action, next_expired = store.get_with_status("conversation", now=now)
+
+        self.assertIsNone(action)
+        self.assertTrue(expired)
+        self.assertIsNone(next_action)
+        self.assertFalse(next_expired)
+
     def test_new_action_replaces_previous_confirmation(self):
         now = datetime.now(timezone.utc)
         store = PendingActionStore()

@@ -26,6 +26,8 @@ Router는 도메인만 분류하며 Microsoft Graph Tool을 실행하지 않는�
 
 대화 상태는 `user_id` 하나가 아니라 `channel + conversation_id` 단위로 분리한다. 웹 탭과 Teams가 같은 사용자 ID를 사용해도 대화 기록과 승인 상태가 섞이면 안 된다.
 
+승인 대기 상태는 현재 프로세스 메모리에만 저장한다. 서버 재시작·배포 시 대기 중인 승인은 의도적으로 폐기하며, 사용자는 변경 작업을 다시 요청해야 한다. 이는 오래되거나 중복된 승인이 재시작 뒤 실행되는 것을 막기 위한 안전 정책이다.
+
 ## 응답 envelope
 
 마이그레이션 중에는 기존 응답 형태를 유지한다.
@@ -51,9 +53,10 @@ Router는 도메인만 분류하며 Microsoft Graph Tool을 실행하지 않는�
 
 - 공통: `text`, `error`, `auth_required`
 - Calendar: `calendar_list`, `calendar_event_created`, `calendar_conflict`, `calendar_create_confirm_required`
-- Todo: `todo_lists`, `todo_list`, `todo_created`, `todo_completed`, `todo_deleted`
-- Notification: `notification_list`, `notification_created`, `notification_disabled`
+- Todo: `todo_lists`, `todo_list`, `todo_created`, `todo_completed`, `todo_deleted`, `todo_confirm_required`
+- Notification: `notification_list`, `notification_created`, `notification_disabled`, `notification_confirm_required`
 - Lists: `teams_list`, `team_lists`, `list_items`
+- Document: `document_search`, `document_content`
 
 ## 단계 완료 조건
 
@@ -61,4 +64,3 @@ Router는 도메인만 분류하며 Microsoft Graph Tool을 실행하지 않는�
 - 기존 Agent 응답 envelope가 테스트로 고정되어 있다.
 - pending action이 일반 Router보다 우선한다.
 - 기존 서비스, Tool 및 API 실행 흐름은 변경하지 않는다.
-

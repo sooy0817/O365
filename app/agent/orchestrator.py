@@ -7,16 +7,12 @@ from typing import Any
 from app.agent.contracts import (
     AgentDomain,
     Channel,
+    ConfirmationDecision,
     PendingAction,
     RouteDecision,
     RouteSource,
 )
 from app.agent.pending_action_store import PendingActionStore
-from app.agent.routing.follow_up import (
-    is_calendar_approval,
-    is_calendar_cancellation,
-    is_calendar_follow_up,
-)
 from app.observability.langfuse_tracing import trace_request
 
 
@@ -25,8 +21,13 @@ class O365Orchestrator:
         self,
         router: Any | None = None,
         calendar_agent: Any | None = None,
-        legacy_agent: Any | None = None,
+        general_agent: Any | None = None,
         pending_action_store: PendingActionStore | None = None,
+        confirmation_resolver: Any | None = None,
+        todo_agent: Any | None = None,
+        lists_agent: Any | None = None,
+        notification_agent: Any | None = None,
+        document_agent: Any | None = None,
     ):
         if router is None:
             from app.agent.routing.router import O365Router
@@ -36,15 +37,44 @@ class O365Orchestrator:
             from app.agent.domains.calendar.agent import CalendarAgent
 
             calendar_agent = CalendarAgent()
-        if legacy_agent is None:
-            from app.agent.o365_graph_agent import O365GraphAgent
+        if general_agent is None:
+            from app.agent.domains.general.agent import GeneralAgent
 
-            legacy_agent = O365GraphAgent()
+            general_agent = GeneralAgent()
+        if todo_agent is None:
+            from app.agent.domains.todo.agent import TodoAgent
+
+            todo_agent = TodoAgent()
+        if lists_agent is None:
+            from app.agent.domains.lists.agent import ListsAgent
+
+            lists_agent = ListsAgent()
+        if notification_agent is None:
+            from app.agent.domains.notification.agent import NotificationAgent
+
+            notification_agent = NotificationAgent()
+        if document_agent is None:
+            from app.agent.domains.document.agent import DocumentAgent
+
+            document_agent = DocumentAgent()
 
         self.router = router
         self.calendar_agent = calendar_agent
-        self.legacy_agent = legacy_agent
+        self.general_agent = general_agent
+        self.todo_agent = todo_agent
+        self.lists_agent = lists_agent
+        self.notification_agent = notification_agent
+        self.document_agent = document_agent
+        self.domain_agents = {
+            AgentDomain.CALENDAR: self.calendar_agent,
+            AgentDomain.TODO: self.todo_agent,
+            AgentDomain.LISTS: self.lists_agent,
+            AgentDomain.NOTIFICATION: self.notification_agent,
+            AgentDomain.DOCUMENT: self.document_agent,
+            AgentDomain.GENERAL: self.general_agent,
+        }
         self.pending_actions = pending_action_store or PendingActionStore()
+        self.confirmation_resolver = confirmation_resolver
         self.active_domains: dict[str, AgentDomain] = {}
 
     async def run(
@@ -73,62 +103,93 @@ class O365Orchestrator:
             },
             tags=["o365", channel_value.value.lower()],
         ) as trace:
-            pending_action = self.pending_actions.get(conversation_key)
+            pending_action, pending_expired = self.pending_actions.get_with_status(
+                conversation_key
+            )
 
-            if pending_action and is_calendar_cancellation(user_message):
-                self.pending_actions.cancel(conversation_key)
-                response = self._cancelled_pending_action_response()
+            if pending_expired:
+                response = self._expired_pending_action_response()
                 trace.update(
                     output=self._trace_output(response),
                     metadata={
-                        "route_domain": AgentDomain.CALENDAR.value,
                         "route_source": RouteSource.PENDING_ACTION.value,
-                        "pending_action_cancelled": True,
+                        "pending_action_expired": True,
                     },
                 )
                 return response
 
-            if pending_action and is_calendar_approval(user_message):
-                claimed_action = self.pending_actions.claim(conversation_key)
-                if claimed_action is None:
-                    response = self._no_pending_action_response()
-                else:
-                    self.active_domains[conversation_key] = AgentDomain.CALENDAR
-                    response = await self.calendar_agent.execute_pending_action(
-                        user_id=user_id,
-                        access_token=access_token,
-                        pending_action=claimed_action,
+            if pending_action is not None:
+                try:
+                    resolution = await self._resolve_confirmation(
+                        user_message=user_message,
+                        pending_action=pending_action,
                     )
-                    response = self._capture_calendar_pending_action(
-                        conversation_key=conversation_key,
-                        response=response,
+                except Exception as error:
+                    print("[Confirmation Resolver Error]", error)
+                    response = self._confirmation_unavailable_response()
+                    trace.update(
+                        output=self._trace_output(response),
+                        metadata={
+                            "route_domain": pending_action.domain.value,
+                            "route_source": RouteSource.PENDING_ACTION.value,
+                            "confirmation_error": type(error).__name__,
+                        },
+                        level="WARNING",
+                        status_message="Confirmation classification failed",
                     )
+                    return response
 
-                trace.update(
-                    output=self._trace_output(response),
-                    metadata={
-                        "route_domain": AgentDomain.CALENDAR.value,
-                        "route_source": RouteSource.PENDING_ACTION.value,
-                        "pending_action_executed": claimed_action is not None,
-                    },
-                )
-                return response
+                if resolution.decision == ConfirmationDecision.REJECT:
+                    self.pending_actions.cancel(conversation_key)
+                    response = self._cancelled_pending_action_response(
+                        pending_action.domain
+                    )
+                    trace.update(
+                        output=self._trace_output(response),
+                        metadata={
+                            "route_domain": pending_action.domain.value,
+                            "route_source": RouteSource.PENDING_ACTION.value,
+                            "confirmation_decision": resolution.decision.value,
+                            "confirmation_confidence": resolution.confidence,
+                            "pending_action_cancelled": True,
+                        },
+                    )
+                    return response
 
-            if (
-                pending_action is None
-                and active_domain == AgentDomain.CALENDAR
-                and is_calendar_follow_up(user_message)
-            ):
-                response = self._no_pending_action_response()
-                trace.update(
-                    output=self._trace_output(response),
-                    metadata={
-                        "route_domain": AgentDomain.CALENDAR.value,
-                        "route_source": RouteSource.ACTIVE_DOMAIN.value,
-                        "pending_action_missing": True,
-                    },
-                )
-                return response
+                if resolution.decision == ConfirmationDecision.APPROVE:
+                    claimed_action = self.pending_actions.claim(conversation_key)
+                    if claimed_action is None:
+                        response = self._no_pending_action_response()
+                    else:
+                        self.active_domains[conversation_key] = claimed_action.domain
+                        agent = self.domain_agents.get(claimed_action.domain)
+                        if agent is None:
+                            response = self._unsupported_domain_response(
+                                claimed_action.domain
+                            )
+                        else:
+                            response = await agent.execute_pending_action(
+                                user_id=user_id,
+                                access_token=access_token,
+                                pending_action=claimed_action,
+                            )
+                        response = self._capture_pending_action(
+                            conversation_key=conversation_key,
+                            response=response,
+                            domain=claimed_action.domain,
+                        )
+
+                    trace.update(
+                        output=self._trace_output(response),
+                        metadata={
+                            "route_domain": pending_action.domain.value,
+                            "route_source": RouteSource.PENDING_ACTION.value,
+                            "confirmation_decision": resolution.decision.value,
+                            "confirmation_confidence": resolution.confidence,
+                            "pending_action_executed": claimed_action is not None,
+                        },
+                    )
+                    return response
 
             if pending_action is not None:
                 self.pending_actions.cancel(conversation_key)
@@ -140,16 +201,12 @@ class O365Orchestrator:
                 )
             except Exception as error:
                 print("[O365 Router Error]", error)
-                response = await self._run_legacy(
-                    user_id=user_id,
-                    user_message=user_message,
-                    access_token=access_token,
-                )
+                response = self._routing_error_response(error)
                 trace.update(
                     output=self._trace_output(response),
-                    metadata={"fallback": True, "router_error": type(error).__name__},
+                    metadata={"fallback": False, "router_error": type(error).__name__},
                     level="WARNING",
-                    status_message="Router failed; legacy agent used",
+                    status_message="Router failed; request was not dispatched",
                 )
                 return response
 
@@ -159,62 +216,113 @@ class O365Orchestrator:
                     "route_domain": decision.domain.value,
                     "route_source": decision.source.value,
                     "route_confidence": decision.confidence,
-                    "fallback": decision.domain != AgentDomain.CALENDAR,
+                    "fallback": decision.domain not in self.domain_agents,
                 }
             )
 
-            if decision.domain == AgentDomain.CALENDAR:
-                response = await self.calendar_agent.run(
+            agent = self.domain_agents.get(decision.domain)
+            if agent is not None:
+                response = await agent.run(
                     user_id=user_id,
                     user_message=user_message,
                     access_token=access_token,
                     thread_id=conversation_key,
                 )
-                response = self._capture_calendar_pending_action(
+                response = self._capture_pending_action(
                     conversation_key=conversation_key,
                     response=response,
+                    domain=decision.domain,
                 )
             else:
-                response = await self._run_legacy(
-                    user_id=user_id,
-                    user_message=user_message,
-                    access_token=access_token,
-                )
+                response = self._unsupported_domain_response(decision.domain)
 
             trace.update(output=self._trace_output(response))
             return response
+
+    def _capture_pending_action(
+        self,
+        conversation_key: str,
+        response: dict,
+        domain: AgentDomain,
+    ) -> dict:
+        if domain == AgentDomain.CALENDAR:
+            return self._capture_calendar_pending_action(conversation_key, response)
+        return self._capture_prepared_pending_action(
+            conversation_key=conversation_key,
+            response=response,
+            domain=domain,
+        )
+
+    def _capture_prepared_pending_action(
+        self,
+        conversation_key: str,
+        response: dict,
+        domain: AgentDomain,
+    ) -> dict:
+        if not isinstance(response, dict):
+            return response
+        payload = response.get("payload")
+        if not isinstance(payload, dict):
+            return response
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return response
+        prepared = data.get("pending_action")
+        if not isinstance(prepared, dict):
+            return response
+        action = prepared.get("action")
+        arguments = prepared.get("arguments")
+        if not isinstance(action, str) or not isinstance(arguments, dict):
+            return response
+
+        agent = self.domain_agents.get(domain)
+        allowed_actions = getattr(agent, "execution_tool_names", set())
+        if action not in allowed_actions:
+            return self._unsupported_pending_action_response(domain, action)
+
+        now = datetime.now(timezone.utc)
+        pending_action = PendingAction(
+            action_id=str(uuid.uuid4()),
+            domain=domain,
+            action=action,
+            arguments=arguments,
+            created_at=now,
+            expires_at=now + timedelta(seconds=self._confirmation_ttl_seconds()),
+        )
+        self.pending_actions.put(conversation_key, pending_action)
+
+        updated = copy.deepcopy(response)
+        updated["success"] = True
+        updated["error"] = None
+        updated["payload"]["data"]["pending_action"] = {
+            "action_id": pending_action.action_id,
+            "expires_at": pending_action.expires_at.isoformat(),
+        }
+        return updated
 
     async def _route(
         self,
         user_message: str,
         active_domain: AgentDomain | None,
     ) -> RouteDecision:
-        if (
-            active_domain == AgentDomain.CALENDAR
-            and is_calendar_follow_up(user_message)
-        ):
-            return RouteDecision(
-                domain=AgentDomain.CALENDAR,
-                confidence=1.0,
-                reason="Calendar 대화의 짧은 후속 응답",
-                source=RouteSource.ACTIVE_DOMAIN,
-            )
-
         return await self.router.route(
             user_message=user_message,
             active_domain=active_domain,
         )
 
-    async def _run_legacy(
+    async def _resolve_confirmation(
         self,
-        user_id: str,
         user_message: str,
-        access_token: str,
-    ) -> dict:
-        return await self.legacy_agent.run(
-            user_id=user_id,
+        pending_action: PendingAction,
+    ):
+        if self.confirmation_resolver is None:
+            from app.agent.confirmation.resolver import ConfirmationResolver
+
+            self.confirmation_resolver = ConfirmationResolver()
+
+        return await self.confirmation_resolver.resolve(
             user_message=user_message,
-            access_token=access_token,
+            pending_action=pending_action,
         )
 
     @staticmethod
@@ -327,14 +435,81 @@ class O365Orchestrator:
         }
 
     @staticmethod
-    def _cancelled_pending_action_response() -> dict:
+    def _cancelled_pending_action_response(domain: AgentDomain) -> dict:
         return {
             "success": True,
             "payload": {
                 "type": "text",
                 "title": None,
-                "message": "일정 등록 요청을 취소했습니다.",
+                "message": f"{domain.value} 작업 요청을 취소했습니다.",
                 "data": {},
             },
             "error": None,
+        }
+
+    @staticmethod
+    def _confirmation_unavailable_response() -> dict:
+        return {
+            "success": False,
+            "payload": {
+                "type": "text",
+                "title": None,
+                "message": "승인 여부를 판단하지 못했습니다. 잠시 후 다시 답해주세요.",
+                "data": {},
+            },
+            "error": "confirmation_unavailable",
+        }
+
+    @staticmethod
+    def _expired_pending_action_response() -> dict:
+        return {
+            "success": False,
+            "payload": {
+                "type": "text",
+                "title": None,
+                "message": "승인 대기 시간이 만료되었습니다. 작업을 다시 요청해 주세요.",
+                "data": {},
+            },
+            "error": "pending_action_expired",
+        }
+
+    @staticmethod
+    def _unsupported_domain_response(domain: AgentDomain) -> dict:
+        return {
+            "success": False,
+            "payload": {
+                "type": "error",
+                "title": "지원하지 않는 작업",
+                "message": f"{domain.value} 승인 작업을 실행할 Agent가 없습니다.",
+                "data": {},
+            },
+            "error": "unsupported_pending_action_domain",
+        }
+
+    @staticmethod
+    def _unsupported_pending_action_response(
+        domain: AgentDomain, action: str
+    ) -> dict:
+        return {
+            "success": False,
+            "payload": {
+                "type": "error",
+                "title": "지원하지 않는 승인 작업",
+                "message": f"{domain.value}의 {action} 작업은 실행할 수 없습니다.",
+                "data": {},
+            },
+            "error": "unsupported_pending_action",
+        }
+
+    @staticmethod
+    def _routing_error_response(error: Exception) -> dict:
+        return {
+            "success": False,
+            "payload": {
+                "type": "error",
+                "title": "요청 분류 오류",
+                "message": "요청을 분류하지 못했습니다. 다시 시도해 주세요.",
+                "data": {},
+            },
+            "error": str(error),
         }

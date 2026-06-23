@@ -26,6 +26,18 @@ class RouteSource(str, Enum):
     FALLBACK = "FALLBACK"
 
 
+class ConfirmationDecision(str, Enum):
+    APPROVE = "APPROVE"
+    REJECT = "REJECT"
+    UNKNOWN = "UNKNOWN"
+
+
+class ConfirmationResolution(BaseModel):
+    decision: ConfirmationDecision
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason: str = Field(min_length=1)
+
+
 class PayloadType(str, Enum):
     TEXT = "text"
     ERROR = "error"
@@ -39,12 +51,16 @@ class PayloadType(str, Enum):
     TODO_CREATED = "todo_created"
     TODO_COMPLETED = "todo_completed"
     TODO_DELETED = "todo_deleted"
+    TODO_CONFIRM_REQUIRED = "todo_confirm_required"
     NOTIFICATION_LIST = "notification_list"
     NOTIFICATION_CREATED = "notification_created"
     NOTIFICATION_DISABLED = "notification_disabled"
+    NOTIFICATION_CONFIRM_REQUIRED = "notification_confirm_required"
     TEAMS_LIST = "teams_list"
     TEAM_LISTS = "team_lists"
     LIST_ITEMS = "list_items"
+    DOCUMENT_SEARCH = "document_search"
+    DOCUMENT_CONTENT = "document_content"
 
 
 class PendingAction(BaseModel):

@@ -60,3 +60,11 @@ def create_lists_tools(access_token: str) -> dict[str, object]:
         "get_list_items": get_list_items,
     }
 
+
+def get_lists_tools(access_token: str) -> list[object]:
+    tools = create_lists_tools(access_token)
+    return [
+        tools["get_joined_teams"],
+        tools["get_team_lists"],
+        tools["get_list_items"],
+    ]

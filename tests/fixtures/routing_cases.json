@@ -71,10 +71,9 @@
     "id": "todo_follow_up",
     "message": "1번 완료해줘",
     "expected_domain": "TODO",
-    "expected_source": "ACTIVE_DOMAIN",
+    "expected_source": "ROUTER",
     "context": {
       "active_domain": "TODO"
     }
   }
 ]
-

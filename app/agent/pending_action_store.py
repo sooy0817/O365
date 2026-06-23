@@ -42,7 +42,22 @@ class PendingActionStore:
                 return None
             return action
 
+    def get_with_status(
+        self,
+        conversation_key: str,
+        now: datetime | None = None,
+    ) -> tuple[PendingAction | None, bool]:
+        """Return the current action and whether an expired action was removed."""
+        now = now or datetime.now(timezone.utc)
+        with self._lock:
+            action = self._actions.get(conversation_key)
+            if action is None:
+                return None, False
+            if action.expires_at is not None and action.expires_at <= now:
+                self._actions.pop(conversation_key, None)
+                return None, True
+            return action, False
+
     def cancel(self, conversation_key: str) -> PendingAction | None:
         with self._lock:
             return self._actions.pop(conversation_key, None)
-
