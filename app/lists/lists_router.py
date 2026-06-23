@@ -1,4 +1,6 @@
 from fastapi import APIRouter, Header, HTTPException
+
+from app.auth.ms_graph_token_service import acquire_access_token
 from app.lists.lists_service import ListsService
 
 
@@ -47,6 +49,49 @@ def get_list_items(
     service = ListsService(access_token)
     return service.get_list_items(
         team_name=team_name,
+        list_name=list_name,
+        top=top,
+    )
+
+@router.get("/sites/columns")
+def get_site_list_columns(
+    hostname: str,
+    site_path: str,
+    list_name: str,
+    link_code: str,
+):
+    access_token, error = acquire_access_token(link_code=link_code)
+
+    if error:
+        return error
+
+    service = ListsService(access_token)
+
+    return service.get_list_columns_by_site_path(
+        hostname=hostname,
+        site_path=site_path,
+        list_name=list_name,
+    )
+
+
+@router.get("/sites/items")
+def get_site_list_items(
+    hostname: str,
+    site_path: str,
+    list_name: str,
+    link_code: str,
+    top: int = 100,
+):
+    access_token, error = acquire_access_token(link_code=link_code)
+
+    if error:
+        return error
+
+    service = ListsService(access_token)
+
+    return service.get_list_items_by_site_path(
+        hostname=hostname,
+        site_path=site_path,
         list_name=list_name,
         top=top,
     )

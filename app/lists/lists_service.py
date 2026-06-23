@@ -141,3 +141,132 @@ class ListsService:
             "list_id": list_id,
             "items": items,
         }
+
+    def get_site_by_path(self, hostname: str, site_path: str):
+        """
+        예:
+        hostname = "iam1004.sharepoint.com"
+        site_path = "/sites/AI"
+        """
+        return self._get(f"/sites/{hostname}:{site_path}")
+
+    def get_site_lists_by_path(self, hostname: str, site_path: str):
+        site = self.get_site_by_path(hostname, site_path)
+        site_id = site["id"]
+
+        data = self._get(f"/sites/{site_id}/lists")
+
+        lists = []
+        for item in data.get("value", []):
+            if item.get("list", {}).get("hidden"):
+                continue
+
+            lists.append(
+                {
+                    "id": item["id"],
+                    "name": item.get("name"),
+                    "display_name": item.get("displayName"),
+                    "web_url": item.get("webUrl"),
+                }
+            )
+
+        return {
+            "site_id": site_id,
+            "site_name": site.get("name"),
+            "web_url": site.get("webUrl"),
+            "lists": lists,
+        }
+
+    def find_list_by_site_path(self, hostname: str, site_path: str, list_name: str):
+        result = self.get_site_lists_by_path(hostname, site_path)
+
+        for list_item in result["lists"]:
+            if list_item.get("display_name") == list_name or list_item.get("name") == list_name:
+                return result["site_id"], list_item
+
+        for list_item in result["lists"]:
+            display_name = list_item.get("display_name") or ""
+            name = list_item.get("name") or ""
+
+            if list_name.lower() in display_name.lower() or list_name.lower() in name.lower():
+                return result["site_id"], list_item
+
+        raise Exception(f"'{site_path}' 사이트에서 '{list_name}' 목록을 찾지 못했습니다.")
+
+    def get_list_items_by_site_path(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        top: int = 100,
+    ):
+        site_id, list_info = self.find_list_by_site_path(
+            hostname=hostname,
+            site_path=site_path,
+            list_name=list_name,
+        )
+        list_id = list_info["id"]
+
+        data = self._get(
+            f"/sites/{site_id}/lists/{list_id}/items",
+            params={
+                "$expand": "fields",
+                "$top": top,
+            },
+        )
+
+        items = []
+        for item in data.get("value", []):
+            fields = item.get("fields", {})
+            fields.pop("@odata.etag", None)
+
+            items.append(
+                {
+                    "id": item["id"],
+                    "fields": fields,
+                }
+            )
+
+        return {
+            "site_id": site_id,
+            "list_id": list_id,
+            "site_path": site_path,
+            "list_name": list_info.get("display_name") or list_info.get("name"),
+            "items": items,
+        }
+
+    def get_list_columns_by_site_path(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+    ):
+        site_id, list_info = self.find_list_by_site_path(
+            hostname=hostname,
+            site_path=site_path,
+            list_name=list_name,
+        )
+        list_id = list_info["id"]
+
+        data = self._get(f"/sites/{site_id}/lists/{list_id}/columns")
+
+        columns = []
+        for col in data.get("value", []):
+            if col.get("hidden"):
+                continue
+
+            name = col.get("name")
+            display_name = col.get("displayName")
+
+            if name and display_name:
+                columns.append({
+                    "name": name,
+                    "display_name": display_name,
+                })
+
+        return {
+            "site_id": site_id,
+            "list_id": list_id,
+            "list_name": list_info.get("display_name") or list_info.get("name"),
+            "columns": columns,
+        }
