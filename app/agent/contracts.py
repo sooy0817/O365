@@ -1,0 +1,77 @@
+from datetime import datetime
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class AgentDomain(str, Enum):
+    CALENDAR = "CALENDAR"
+    TODO = "TODO"
+    LISTS = "LISTS"
+    NOTIFICATION = "NOTIFICATION"
+    DOCUMENT = "DOCUMENT"
+    GENERAL = "GENERAL"
+
+
+class Channel(str, Enum):
+    WEB_TAB = "WEB_TAB"
+    TEAMS = "TEAMS"
+
+
+class RouteSource(str, Enum):
+    ROUTER = "ROUTER"
+    PENDING_ACTION = "PENDING_ACTION"
+    ACTIVE_DOMAIN = "ACTIVE_DOMAIN"
+    FALLBACK = "FALLBACK"
+
+
+class PayloadType(str, Enum):
+    TEXT = "text"
+    ERROR = "error"
+    AUTH_REQUIRED = "auth_required"
+    CALENDAR_LIST = "calendar_list"
+    CALENDAR_EVENT_CREATED = "calendar_event_created"
+    CALENDAR_CONFLICT = "calendar_conflict"
+    CALENDAR_CREATE_CONFIRM_REQUIRED = "calendar_create_confirm_required"
+    TODO_LISTS = "todo_lists"
+    TODO_LIST = "todo_list"
+    TODO_CREATED = "todo_created"
+    TODO_COMPLETED = "todo_completed"
+    TODO_DELETED = "todo_deleted"
+    NOTIFICATION_LIST = "notification_list"
+    NOTIFICATION_CREATED = "notification_created"
+    NOTIFICATION_DISABLED = "notification_disabled"
+    TEAMS_LIST = "teams_list"
+    TEAM_LISTS = "team_lists"
+    LIST_ITEMS = "list_items"
+
+
+class PendingAction(BaseModel):
+    action_id: str = Field(min_length=1)
+    domain: AgentDomain
+    action: str = Field(min_length=1)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    expires_at: datetime | None = None
+
+
+class AgentContext(BaseModel):
+    user_id: str = Field(min_length=1)
+    conversation_id: str = Field(min_length=1)
+    channel: Channel
+    active_domain: AgentDomain | None = None
+    pending_action: PendingAction | None = None
+    last_result_refs: dict[str, str] = Field(default_factory=dict)
+
+    def routing_override(self) -> tuple[AgentDomain | None, RouteSource | None]:
+        if self.pending_action is not None:
+            return self.pending_action.domain, RouteSource.PENDING_ACTION
+        return None, None
+
+
+class RouteDecision(BaseModel):
+    domain: AgentDomain
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason: str = Field(min_length=1)
+    source: RouteSource = RouteSource.ROUTER

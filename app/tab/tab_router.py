@@ -1,7 +1,8 @@
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app.agent.o365_graph_agent import O365GraphAgent
+from app.agent.contracts import Channel
+from app.agent.orchestrator import O365Orchestrator
 from app.auth.link_code_service import make_login_url
 from app.auth.ms_graph_token_service import acquire_access_token
 from app.db.database import SessionLocal
@@ -9,7 +10,7 @@ from app.db.repositories.auth_link_session_repository import AuthLinkSessionRepo
 
 router = APIRouter(prefix="/tab", tags=["tab"])
 
-agent = O365GraphAgent()
+agent = O365Orchestrator()
 
 
 class ChatRequest(BaseModel):
@@ -74,6 +75,8 @@ async def chat(request: ChatRequest):
         user_id=user_id,
         user_message=request.message,
         access_token=access_token,
+        conversation_id=request.link_code,
+        channel=Channel.WEB_TAB,
     )
 
     return {"reply": reply}

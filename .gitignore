@@ -1,4 +1,7 @@
 .env
 token_cache.bin
 .venv/
+.venv-broken-*/
+.venv-partial-*/
+.venv-rebuild/
 __pycache__/

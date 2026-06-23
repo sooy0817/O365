@@ -1,4 +1,4 @@
-from botbuilder.core import ActivityHandler, TurnContext, CardFactory
+from botbuilder.core import ActivityHandler, TurnContext
 from botbuilder.schema import (
     Activity,
     ActivityTypes,
@@ -98,8 +98,6 @@ class TeamsNotificationBot(ActivityHandler):
 
         # 3. 토큰 있으면 Agent 실행
         print("[Teams OAuth] token 획득 성공")
-        print("[ACCESS TOKEN]")
-        print(access_token)
         
         # 기본 08:45 알림 생성
         self._ensure_default_notification(user_id)
@@ -109,6 +107,7 @@ class TeamsNotificationBot(ActivityHandler):
                 user_id=user_id,
                 text=text,
                 access_token=access_token,
+                conversation_id=conversation.id,
             )
         except Exception as e:
             print("[Teams Command Router Error]", repr(e))

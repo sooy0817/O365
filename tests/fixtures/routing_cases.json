@@ -1,0 +1,80 @@
+[
+  {
+    "id": "calendar_today",
+    "message": "오늘 일정 알려줘",
+    "expected_domain": "CALENDAR"
+  },
+  {
+    "id": "calendar_completed",
+    "message": "오늘 일정 중 완료된 것만 보여줘",
+    "expected_domain": "CALENDAR"
+  },
+  {
+    "id": "calendar_create",
+    "message": "내일 오후 2시에 프로젝트 회의 잡아줘",
+    "expected_domain": "CALENDAR"
+  },
+  {
+    "id": "todo_today",
+    "message": "오늘 할 일 알려줘",
+    "expected_domain": "TODO"
+  },
+  {
+    "id": "todo_complete",
+    "message": "두 번째 할 일 완료해줘",
+    "expected_domain": "TODO"
+  },
+  {
+    "id": "lists_team",
+    "message": "금융AI팀 목록 보여줘",
+    "expected_domain": "LISTS"
+  },
+  {
+    "id": "lists_items",
+    "message": "금융AI팀 영업목록 항목 보여줘",
+    "expected_domain": "LISTS"
+  },
+  {
+    "id": "notification_create",
+    "message": "매일 오전 9시에 일정 알림 만들어줘",
+    "expected_domain": "NOTIFICATION"
+  },
+  {
+    "id": "document_analysis",
+    "message": "금융AI팀 영업자료 분석해줘",
+    "expected_domain": "DOCUMENT"
+  },
+  {
+    "id": "general_greeting",
+    "message": "안녕하세요",
+    "expected_domain": "GENERAL"
+  },
+  {
+    "id": "calendar_pending_confirmation",
+    "message": "응, 진행해줘",
+    "expected_domain": "CALENDAR",
+    "expected_source": "PENDING_ACTION",
+    "context": {
+      "active_domain": "CALENDAR",
+      "pending_action": {
+        "action_id": "calendar-create-1",
+        "domain": "CALENDAR",
+        "action": "create_event",
+        "arguments": {
+          "title": "프로젝트 회의"
+        },
+        "created_at": "2026-06-23T09:00:00+09:00"
+      }
+    }
+  },
+  {
+    "id": "todo_follow_up",
+    "message": "1번 완료해줘",
+    "expected_domain": "TODO",
+    "expected_source": "ACTIVE_DOMAIN",
+    "context": {
+      "active_domain": "TODO"
+    }
+  }
+]
+

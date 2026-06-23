@@ -5,10 +5,11 @@ Microsoft Graph API를 사용한 Office 365 자동화 에이전트
 ## 설치
 
 ```bash
-python -m venv .venv
-source .venv/Scripts/activate  # Windows Git Bash
-pip install -r requirements.txt
+py -3.12 -m venv .venv
+py -m pip --python .venv install -r requirements.lock.txt
 ```
+
+`requirements.txt`는 직접 의존성, `requirements.lock.txt`는 전체 고정 버전이다.
 
 ## 설정
 
@@ -32,5 +33,15 @@ CLIENT_ID=your_client_id_here
 ## 실행
 
 ```bash
-python -m app.main
+.venv/Scripts/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
+
+## 검증
+
+```bash
+.venv/Scripts/python -m unittest discover -s tests -v
+.venv/Scripts/python -m scripts.trace_router_fixtures
+.venv/Scripts/python -m scripts.trace_calendar_smoke
+```
+
+Langfuse 설정과 Dataset 승격 기준은 `docs/refactoring/langfuse-validation.md`를 참고한다.
