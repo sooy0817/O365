@@ -42,8 +42,6 @@ EXPECTED_CALENDAR_AGENT_TOOLS = [
     "get_calendar_events_between",
     "get_today_events_by_completion_status",
     "check_calendar_conflicts",
-    "create_calendar_event",
-    "force_create_calendar_event",
 ]
 
 EXPECTED_DOMAIN_TOOLS = {

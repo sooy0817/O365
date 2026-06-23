@@ -17,9 +17,12 @@ CALENDAR_AGENT_TOOL_NAMES = [
     "get_calendar_events_between",
     "get_today_events_by_completion_status",
     "check_calendar_conflicts",
+]
+
+CALENDAR_EXECUTION_TOOL_NAMES = {
     "create_calendar_event",
     "force_create_calendar_event",
-]
+}
 
 
 def create_calendar_tools(user_id: str, access_token: str) -> dict[str, object]:

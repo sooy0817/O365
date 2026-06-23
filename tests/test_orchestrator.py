@@ -27,13 +27,20 @@ class FakeRouter:
 
 
 class FakeAgent:
-    def __init__(self, name):
+    def __init__(self, name, response=None, execution_response=None):
         self.name = name
+        self.response = response
+        self.execution_response = execution_response
         self.calls = []
+        self.executions = []
 
     async def run(self, **kwargs):
         self.calls.append(kwargs)
-        return {"agent": self.name}
+        return self.response or {"agent": self.name}
+
+    async def execute_pending_action(self, **kwargs):
+        self.executions.append(kwargs)
+        return self.execution_response or {"agent": f"{self.name}-executed"}
 
 
 class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
@@ -92,7 +99,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"agent": "legacy"})
         self.assertEqual(len(legacy.calls), 1)
 
-    async def test_short_calendar_confirmation_stays_in_calendar_context(self):
+    async def test_short_calendar_confirmation_without_pending_action_is_safe(self):
         router = FakeRouter(domain=AgentDomain.CALENDAR)
         calendar = FakeAgent("calendar")
         legacy = FakeAgent("legacy")
@@ -112,9 +119,116 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             conversation_id="conversation-1",
         )
 
-        self.assertEqual(result, {"agent": "calendar"})
+        self.assertEqual(result["payload"]["type"], "text")
+        self.assertIn("승인 대기", result["payload"]["message"])
         self.assertEqual(len(router.calls), 1)
-        self.assertEqual(len(calendar.calls), 2)
+        self.assertEqual(len(calendar.calls), 1)
+
+    async def test_calendar_confirmation_is_stored_and_executed_once(self):
+        check_response = {
+            "success": True,
+            "payload": {
+                "type": "calendar_conflict",
+                "title": "일정 충돌 확인",
+                "data": {
+                    "status": "AVAILABLE",
+                    "event": {
+                        "title": "프로젝트 회의",
+                        "start": "2026-06-24 14:00",
+                        "end": "2026-06-24 15:00",
+                        "description": "",
+                        "attendees": [],
+                    },
+                    "conflicts": [],
+                },
+            },
+        }
+        created_response = {
+            "success": True,
+            "payload": {
+                "type": "calendar_event_created",
+                "title": "일정 생성 완료",
+                "data": {"event": {"title": "프로젝트 회의"}},
+            },
+        }
+        router = FakeRouter(domain=AgentDomain.CALENDAR)
+        calendar = FakeAgent(
+            "calendar",
+            response=check_response,
+            execution_response=created_response,
+        )
+        legacy = FakeAgent("legacy")
+        orchestrator = O365Orchestrator(router, calendar, legacy)
+
+        confirmation = await orchestrator.run(
+            user_id="user-1",
+            user_message="내일 오후 2시에 프로젝트 회의 잡아줘",
+            access_token="token",
+            conversation_id="conversation-1",
+        )
+        created = await orchestrator.run(
+            user_id="user-1",
+            user_message="응, 진행해줘",
+            access_token="token",
+            conversation_id="conversation-1",
+        )
+        duplicate = await orchestrator.run(
+            user_id="user-1",
+            user_message="응",
+            access_token="token",
+            conversation_id="conversation-1",
+        )
+
+        self.assertEqual(
+            confirmation["payload"]["type"],
+            "calendar_create_confirm_required",
+        )
+        self.assertIn("pending_action", confirmation["payload"]["data"])
+        self.assertEqual(created["payload"]["type"], "calendar_event_created")
+        self.assertEqual(len(calendar.executions), 1)
+        self.assertEqual(
+            calendar.executions[0]["pending_action"].action,
+            "create_calendar_event",
+        )
+        self.assertIn("승인 대기", duplicate["payload"]["message"])
+        self.assertEqual(len(calendar.executions), 1)
+
+    async def test_calendar_confirmation_can_be_cancelled(self):
+        check_response = {
+            "success": True,
+            "payload": {
+                "type": "calendar_conflict",
+                "data": {
+                    "status": "CONFLICT",
+                    "event": {
+                        "title": "충돌 회의",
+                        "start": "2026-06-24 14:00",
+                        "end": "2026-06-24 15:00",
+                    },
+                    "conflicts": [{"title": "기존 회의"}],
+                },
+            },
+        }
+        router = FakeRouter(domain=AgentDomain.CALENDAR)
+        calendar = FakeAgent("calendar", response=check_response)
+        orchestrator = O365Orchestrator(router, calendar, FakeAgent("legacy"))
+
+        confirmation = await orchestrator.run(
+            user_id="user-1",
+            user_message="회의 잡아줘",
+            access_token="token",
+            conversation_id="conversation-1",
+        )
+        cancelled = await orchestrator.run(
+            user_id="user-1",
+            user_message="아니, 취소해줘",
+            access_token="token",
+            conversation_id="conversation-1",
+        )
+
+        self.assertEqual(confirmation["payload"]["type"], "calendar_conflict")
+        self.assertIn("취소", cancelled["payload"]["message"])
+        self.assertEqual(len(calendar.executions), 0)
 
     async def test_channel_is_part_of_the_conversation_key(self):
         router = FakeRouter(domain=AgentDomain.CALENDAR)
@@ -145,4 +259,3 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
