@@ -8,6 +8,7 @@ from app.scheduler.teams_schedule_job import start_teams_scheduler
 from app.auth.auth_router import router as auth_router
 from app.lists.lists_router import router as lists_router
 from app.tab.tab_router import router as tab_router
+from app.sales.sales_router import router as sales_router
 
 
 app = FastAPI(
@@ -77,3 +78,4 @@ app.include_router(teams_router)
 app.include_router(auth_router)
 app.include_router(lists_router)
 app.include_router(tab_router)
+app.include_router(sales_router)

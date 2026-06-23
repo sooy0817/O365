@@ -26,6 +26,7 @@ class O365Orchestrator:
         confirmation_resolver: Any | None = None,
         todo_agent: Any | None = None,
         lists_agent: Any | None = None,
+        sales_agent: Any | None = None,
         notification_agent: Any | None = None,
         document_agent: Any | None = None,
     ):
@@ -49,6 +50,10 @@ class O365Orchestrator:
             from app.agent.domains.lists.agent import ListsAgent
 
             lists_agent = ListsAgent()
+        if sales_agent is None:
+            from app.agent.domains.sales.agent import SalesAgent
+
+            sales_agent = SalesAgent()
         if notification_agent is None:
             from app.agent.domains.notification.agent import NotificationAgent
 
@@ -63,12 +68,14 @@ class O365Orchestrator:
         self.general_agent = general_agent
         self.todo_agent = todo_agent
         self.lists_agent = lists_agent
+        self.sales_agent = sales_agent
         self.notification_agent = notification_agent
         self.document_agent = document_agent
         self.domain_agents = {
             AgentDomain.CALENDAR: self.calendar_agent,
             AgentDomain.TODO: self.todo_agent,
             AgentDomain.LISTS: self.lists_agent,
+            AgentDomain.SALES: self.sales_agent,
             AgentDomain.NOTIFICATION: self.notification_agent,
             AgentDomain.DOCUMENT: self.document_agent,
             AgentDomain.GENERAL: self.general_agent,

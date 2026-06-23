@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+
 from app.sales.sales_schema import SALES_COLUMN_MAPPING
 
 
@@ -28,11 +29,11 @@ def normalize_sales_items(raw_items: list[dict], columns: list[dict]):
         for col in columns
     }
 
-    result = []
+    normalized_items = []
 
     for item in raw_items:
         raw_fields = item.get("fields", {})
-        normalized = {}
+        sales_fields = {}
 
         for field_name, value in raw_fields.items():
             if field_name.startswith("@"):
@@ -47,12 +48,14 @@ def normalize_sales_items(raw_items: list[dict], columns: list[dict]):
             if canonical_key in DATE_KEYS:
                 value = excel_serial_to_date(value)
 
-            normalized[canonical_key] = value
+            sales_fields[canonical_key] = value
 
-        result.append({
-            "id": item.get("id"),
-            "sales_fields": normalized,
-            "raw_fields": raw_fields,
-        })
+        normalized_items.append(
+            {
+                "id": item.get("id"),
+                "sales_fields": sales_fields,
+                "raw_fields": raw_fields,
+            }
+        )
 
-    return result
+    return normalized_items

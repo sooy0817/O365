@@ -23,6 +23,13 @@ import {
   TodoListRenderer,
   TodoListsRenderer,
 } from "./todo/TodoRenderer";
+import {
+  SalesPipelineRenderer,
+  SalesProjectDetailRenderer,
+  SalesProjectListRenderer,
+  SalesRecommendationsRenderer,
+  SalesSummaryRenderer,
+} from "./sales/SalesRenderer";
 
 export default function PayloadRenderer({ response }) {
   if (!response) return <div className="content">응답이 비어 있어요.</div>;
@@ -80,6 +87,16 @@ export default function PayloadRenderer({ response }) {
       return <TeamListsRenderer payload={response} />;
     case "LIST_ITEMS":
       return <ListItemsRenderer payload={response} />;
+    case "SALES_SUMMARY":
+      return <SalesSummaryRenderer payload={response} />;
+    case "SALES_PIPELINE":
+      return <SalesPipelineRenderer payload={response} />;
+    case "SALES_PROJECT_LIST":
+      return <SalesProjectListRenderer payload={response} />;
+    case "SALES_PROJECT_DETAIL":
+      return <SalesProjectDetailRenderer payload={response} />;
+    case "SALES_RECOMMENDATIONS":
+      return <SalesRecommendationsRenderer payload={response} />;
     case "DOCUMENT_SEARCH":
     case "DOCUMENT_CONTENT":
       return <GenericRenderer payload={response} />;

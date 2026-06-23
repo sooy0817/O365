@@ -260,6 +260,148 @@ def _render_list_items(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _money(value: Any) -> str:
+    try:
+        return f"{float(value):,.0f}원"
+    except (TypeError, ValueError):
+        return _value(value)
+
+
+def _render_sales_summary(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    owners = data.get("owners") or []
+    lines = [f"**📊 {_title(payload, '영업 현황 요약')}**"]
+
+    if owners:
+        for index, owner in enumerate(owners[:MAX_ITEMS], start=1):
+            lines.extend(
+                [
+                    "",
+                    f"{index}. **{_value(owner.get('owner_name'), '담당자 미정')}**",
+                    f"   - 사업: {_value(owner.get('project_count'), '0')}건",
+                    f"   - 예상 매출: {_money(owner.get('expected_amount'))}",
+                    f"   - 예상 이익: {_money(owner.get('expected_profit'))}",
+                    f"   - 미수금: {_money(owner.get('unpaid_amount'))}",
+                ]
+            )
+        _append_truncation(lines, len(owners))
+        return "\n".join(lines)
+
+    lines.extend(
+        [
+            "",
+            f"- 전체 사업: {_value(data.get('total_projects'), '0')}건",
+            f"- 예상 매출: {_money(data.get('total_expected_amount'))}",
+            f"- 예상 이익: {_money(data.get('total_expected_profit'))}",
+            f"- 미수금: {_money(data.get('total_unpaid_amount'))}",
+            f"- 계약 예정: {_value(data.get('contract_due_count'), '0')}건",
+            f"- 납품 예정: {_value(data.get('delivery_due_count'), '0')}건",
+            f"- 수금 예정: {_value(data.get('payment_due_count'), '0')}건",
+            f"- 수금 연체: {_value(data.get('overdue_payment_count'), '0')}건",
+        ]
+    )
+    for label, key in (
+        ("사업 단계", "stage_counts"),
+        ("계약 상태", "contract_status_counts"),
+        ("수금 상태", "payment_status_counts"),
+    ):
+        values = data.get(key) or {}
+        if values:
+            summary = ", ".join(f"{name} {count}건" for name, count in values.items())
+            lines.extend(["", f"- **{label}**: {summary}"])
+    return "\n".join(lines)
+
+
+def _render_sales_pipeline(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    stages = data.get("stages") or []
+    lines = [f"**📈 {_title(payload, '사업 단계 현황')}**", ""]
+    lines.append(f"전체 {_value(data.get('total_projects'), '0')}건")
+    if not stages:
+        lines.extend(["", "표시할 사업 단계가 없습니다."])
+        return "\n".join(lines)
+    for index, stage in enumerate(stages[:MAX_ITEMS], start=1):
+        lines.append(
+            f"{index}. **{_value(stage.get('sales_stage'), '단계 미정')}** · "
+            f"{_value(stage.get('count'), '0')}건 · {_money(stage.get('expected_amount'))}"
+        )
+    _append_truncation(lines, len(stages))
+    return "\n".join(lines)
+
+
+def _append_sales_project(lines: list[str], project: dict[str, Any], index: int | None = None) -> None:
+    prefix = f"{index}. " if index is not None else ""
+    lines.extend(
+        [
+            "",
+            f"{prefix}**{_value(project.get('project_name'), '사업명 미정')}**",
+            f"   - 고객사: {_value(project.get('customer_name'), '미정')}",
+            f"   - 담당자: {_value(project.get('owner_name'), '미정')}",
+            f"   - 단계/계약: {_value(project.get('sales_stage'))} / {_value(project.get('contract_status'))}",
+            f"   - 계약 예정: {_value(project.get('contract_due_date'))}",
+            f"   - 납품 예정: {_value(project.get('delivery_due_date'))}",
+            f"   - 수금 예정: {_value(project.get('payment_due_date'))}",
+            f"   - 예상 매출: {_money(project.get('expected_amount'))}",
+            f"   - 미수금: {_money(project.get('unpaid_amount'))}",
+            f"   - 사업 ID: {_value(project.get('project_id'))}",
+        ]
+    )
+    if project.get("next_action"):
+        lines.append(f"   - 다음 업무: {project['next_action']}")
+
+
+def _render_sales_project_list(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    projects = data.get("projects") or []
+    lines = [f"**📋 {_title(payload, '영업 사업 목록')}**", ""]
+    lines.append(f"총 {_value(data.get('count'), str(len(projects)))}건")
+    if data.get("total_unpaid_amount") is not None:
+        lines.append(f"미수금 합계: {_money(data.get('total_unpaid_amount'))}")
+    if not projects:
+        lines.extend(["", "조건에 해당하는 사업이 없습니다."])
+        return "\n".join(lines)
+    for index, project in enumerate(projects[:MAX_ITEMS], start=1):
+        _append_sales_project(lines, project, index)
+    _append_truncation(lines, len(projects))
+    return "\n".join(lines)
+
+
+def _render_sales_project_detail(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    lines = [f"**🔎 {_title(payload, '사업 상세 정보')}**"]
+    project = data.get("project")
+    if not data.get("found") or not isinstance(project, dict):
+        lines.extend(["", "사업 정보를 찾지 못했습니다."])
+        return "\n".join(lines)
+    _append_sales_project(lines, project)
+    return "\n".join(lines)
+
+
+def _render_sales_recommendations(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    recommendations = data.get("recommendations") or []
+    lines = [f"**💡 {_title(payload, '영업 추천 업무')}**", ""]
+    lines.append(f"총 {_value(data.get('count'), str(len(recommendations)))}건")
+    if not recommendations:
+        lines.extend(["", "현재 추천할 업무가 없습니다."])
+        return "\n".join(lines)
+    for index, item in enumerate(recommendations[:MAX_ITEMS], start=1):
+        lines.extend(
+            [
+                "",
+                f"{index}. **{_value(item.get('project_name'), '사업명 미정')}** "
+                f"[{_value(item.get('priority'), 'normal')}]",
+                f"   - 담당자: {_value(item.get('owner_name'), '미정')}",
+                f"   - 예정일: {_value(item.get('due_date'))}",
+                f"   - 이유: {_value(item.get('reason'))}",
+                f"   - 추천 업무: {_value(item.get('suggested_action'))}",
+                f"   - 사업 ID: {_value(item.get('project_id'))}",
+            ]
+        )
+    _append_truncation(lines, len(recommendations))
+    return "\n".join(lines)
+
+
 def _render_generic(payload: dict[str, Any]) -> str:
     return str(payload.get("message") or payload.get("title") or "요청을 처리했습니다.")
 
@@ -287,6 +429,11 @@ RENDERERS: dict[str, Renderer] = {
     "teams_list": _render_teams_list,
     "team_lists": _render_team_lists,
     "list_items": _render_list_items,
+    "sales_summary": _render_sales_summary,
+    "sales_pipeline": _render_sales_pipeline,
+    "sales_project_list": _render_sales_project_list,
+    "sales_project_detail": _render_sales_project_detail,
+    "sales_recommendations": _render_sales_recommendations,
     "document_search": _render_generic,
     "document_content": _render_generic,
 }
