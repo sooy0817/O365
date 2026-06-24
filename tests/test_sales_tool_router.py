@@ -1,6 +1,13 @@
 import unittest
 
-from app.agent.domains.sales.tool_router import SalesToolName, SalesToolRouter
+from app.agent.domains.sales.tool_router import (
+    SalesExecutionIntent,
+    SalesExecutionPlan,
+    SalesPlanStatus,
+    SalesResponseMode,
+    SalesToolName,
+    SalesToolRouter,
+)
 
 
 class SalesToolRouterTests(unittest.TestCase):
@@ -21,6 +28,7 @@ class SalesToolRouterTests(unittest.TestCase):
             "get_revenue_by_department",
             "get_project_end_due_projects",
             "get_sales_project_detail",
+            "get_sales_group_summary",
             "query_sales_projects",
             "search_sales_projects",
             "filter_sales_projects",
@@ -41,6 +49,27 @@ class SalesToolRouterTests(unittest.TestCase):
             )
         )
         self.assertFalse(SalesToolRouter._has_explicit_date_scope("마감 일정 알려줘"))
+
+    def test_group_summary_is_inferred_from_department_phrase(self):
+        router = object.__new__(SalesToolRouter)
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.SUMMARY,
+            intent=SalesExecutionIntent.SUMMARY,
+            response_mode=SalesResponseMode.SUMMARY,
+            arguments={},
+            confidence=1.0,
+            reason="test",
+        )
+
+        normalized = router._normalize_group_summary(
+            "선금 못 받은 사업을 부서별로 보여줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.tool_name, SalesToolName.GROUP_SUMMARY)
+        self.assertEqual(normalized.response_mode, SalesResponseMode.GROUP_SUMMARY)
+        self.assertEqual(normalized.arguments["group_by"], "department")
 
 
 if __name__ == "__main__":

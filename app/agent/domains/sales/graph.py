@@ -25,6 +25,7 @@ class SalesGraphState:
     selected_tools: list[object] = field(default_factory=list)
     execution_mode: str | None = None
     query_spec: dict[str, Any] = field(default_factory=dict)
+    group_spec: dict[str, Any] = field(default_factory=dict)
     raw_result: dict[str, Any] | None = None
     aggregated_result: dict[str, Any] | None = None
     response_message: str | None = None
@@ -68,6 +69,7 @@ class SalesGraphRunner:
         state = await self.select_execution_target(state)
         state = await self.normalize_query_scope(state)
         state = await self.normalize_summary_scope(state)
+        state = await self.normalize_group_scope(state)
         state = await self.build_query_spec(state)
         state = await self.execute_plan(state)
         state = await self.aggregate_result(state)
@@ -218,7 +220,7 @@ class SalesGraphRunner:
         arguments = dict(decision.arguments or {}) if decision else {}
         if (
             decision is not None
-            and decision.tool_name == SalesToolName.SUMMARY
+            and decision.tool_name in {SalesToolName.SUMMARY, SalesToolName.GROUP_SUMMARY}
         ):
             allowed_keys = {
                 "sales_stage",
@@ -235,6 +237,8 @@ class SalesGraphRunner:
                 "within_days",
                 "business_amount_min",
                 "business_amount_max",
+                "group_by",
+                "group_date_field",
             }
             normalized_arguments = {
                 key: value
@@ -260,6 +264,33 @@ class SalesGraphRunner:
             trace.update(output={"arguments": normalized_arguments})
         return state
 
+    async def normalize_group_scope(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        arguments = dict(decision.arguments or {}) if decision else {}
+        if decision is None or decision.tool_name != SalesToolName.GROUP_SUMMARY:
+            return state
+
+        normalized_arguments = self._normalize_group_arguments(arguments)
+        with trace_step(
+            name="sales-normalize-group-scope",
+            metadata={
+                "component": "sales-group-scope",
+                "thread_id": state.thread_id,
+                "tool_name": decision.tool_name.value,
+                "group_by": normalized_arguments.get("group_by"),
+                "group_date_field": normalized_arguments.get("group_date_field"),
+            },
+            tags=["sales", "graph", "group-scope"],
+        ) as trace:
+            decision.arguments = normalized_arguments
+            state.decision = decision
+            state.group_spec = {
+                "group_by": normalized_arguments.get("group_by"),
+                "group_date_field": normalized_arguments.get("group_date_field"),
+            }
+            trace.update(output={"arguments": normalized_arguments})
+        return state
+
     async def build_query_spec(self, state: SalesGraphState) -> SalesGraphState:
         decision = state.decision
         arguments = dict(decision.arguments or {}) if decision else {}
@@ -274,7 +305,12 @@ class SalesGraphRunner:
             "filter_keys": sorted(
                 key
                 for key, value in arguments.items()
-                if key != "keyword" and value not in (None, "", [])
+                if key not in {"keyword", "group_by", "group_date_field"} and value not in (None, "", [])
+            ),
+            "group_keys": sorted(
+                key
+                for key, value in arguments.items()
+                if key in {"group_by", "group_date_field"} and value not in (None, "", [])
             ),
         }
         with trace_step(
@@ -286,6 +322,7 @@ class SalesGraphRunner:
                 "tool_name": query_spec["tool_name"],
                 "has_keyword": query_spec["has_keyword"],
                 "filter_keys": query_spec["filter_keys"],
+                "group_keys": query_spec["group_keys"],
             },
             tags=["sales", "graph", "query-spec"],
         ) as trace:
@@ -300,6 +337,10 @@ class SalesGraphRunner:
 
         if state.execution_mode == "direct_summary_engine":
             state.raw_result = await self.execute_summary_engine(state)
+            return state
+
+        if state.execution_mode == "direct_group_engine":
+            state.raw_result = await self.execute_group_engine(state)
             return state
 
         if state.execution_mode == "direct_tool":
@@ -366,13 +407,47 @@ class SalesGraphRunner:
             )
             return result
 
+    async def execute_group_engine(self, state: SalesGraphState) -> dict[str, Any]:
+        tool = self._find_selected_tool(state, "get_sales_group_summary")
+        if tool is None:
+            return await self._execute_direct_tool(state)
+
+        with trace_step(
+            name="sales-execute-group-summary",
+            input_data={"tool": "get_sales_group_summary"},
+            metadata={
+                "component": "sales-group-engine",
+                "thread_id": state.thread_id,
+                "tool_name": "get_sales_group_summary",
+                "selection_reason": state.decision.reason if state.decision else None,
+                "group_by": (state.query_spec.get("arguments") or {}).get("group_by"),
+                "group_date_field": (state.query_spec.get("arguments") or {}).get("group_date_field"),
+            },
+            tags=["sales", "group-engine"],
+        ) as trace:
+            result = self._coerce_tool_response(
+                await tool.ainvoke(state.query_spec.get("arguments") or {})
+            )
+            trace.update(
+                output={
+                    "payload_type": self._payload_type(result),
+                    "success": self._success_value(result),
+                }
+            )
+            return result
+
     async def aggregate_result(self, state: SalesGraphState) -> SalesGraphState:
         aggregated = state.raw_result
         payload = aggregated.get("payload") if isinstance(aggregated, dict) else None
         data = payload.get("data") if isinstance(payload, dict) else {}
         output_count = None
         if isinstance(data, dict):
-            output_count = data.get("count") or data.get("total_projects") or data.get("project_count")
+            output_count = (
+                data.get("count")
+                or data.get("total_projects")
+                or data.get("project_count")
+                or len(data.get("groups", []) or [])
+            )
         with trace_step(
             name="sales-aggregate-result",
             metadata={
@@ -396,7 +471,10 @@ class SalesGraphRunner:
                 "thread_id": state.thread_id,
                 "payload_type": self._payload_type(state.aggregated_result),
                 "response_mode": decision.response_mode.value if decision and decision.response_mode else None,
-                "highlight_fields": state.query_spec.get("filter_keys", []),
+                "highlight_fields": sorted(
+                    set(state.query_spec.get("filter_keys", []))
+                    | set(state.query_spec.get("group_keys", []))
+                ),
             },
             tags=["sales", "response-builder"],
         ) as trace:
@@ -438,6 +516,8 @@ class SalesGraphRunner:
             return "direct_query_engine"
         if decision.tool_name == SalesToolName.SUMMARY:
             return "direct_summary_engine"
+        if decision.tool_name == SalesToolName.GROUP_SUMMARY:
+            return "direct_group_engine"
         if decision.tool_name != SalesToolName.AUTO:
             return "direct_tool"
         return "react_agent_fallback"
@@ -461,6 +541,8 @@ class SalesGraphRunner:
             "business_amount_min",
             "business_amount_max",
             "top",
+            "group_by",
+            "group_date_field",
         }
         legacy_date_map = {
             "bid_due": "bid_due_date",
@@ -516,6 +598,39 @@ class SalesGraphRunner:
                 if normalized.get(f"{legacy_prefix}_within_days") is not None:
                     normalized["within_days"] = normalized.get(f"{legacy_prefix}_within_days")
 
+        return {
+            key: value
+            for key, value in normalized.items()
+            if key in allowed_keys and value not in (None, "", [])
+        }
+
+    @staticmethod
+    def _normalize_group_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+        allowed_keys = {
+            "sales_stage",
+            "contract_status",
+            "collection_status",
+            "inspection_status",
+            "owner_name",
+            "department",
+            "priority",
+            "date_field",
+            "date_from",
+            "date_to",
+            "period",
+            "within_days",
+            "business_amount_min",
+            "business_amount_max",
+            "group_by",
+            "group_date_field",
+        }
+        normalized = dict(arguments)
+        if normalized.get("group_by") is not None:
+            normalized["group_by"] = str(normalized["group_by"]).strip()
+        if normalized.get("group_date_field") is not None:
+            normalized["group_date_field"] = str(normalized["group_date_field"]).strip()
+        if normalized.get("group_by") == "date" and not normalized.get("group_date_field"):
+            normalized["group_date_field"] = normalized.get("date_field")
         return {
             key: value
             for key, value in normalized.items()
@@ -710,6 +825,17 @@ class SalesGraphRunner:
 
         if decision.response_mode == SalesResponseMode.RECOMMENDATION:
             return "현재 영업 데이터 기준으로 확인이 필요한 추천 항목을 정리했습니다."
+
+        if decision.response_mode == SalesResponseMode.GROUP_SUMMARY:
+            group_by = (state.group_spec or {}).get("group_by") or arguments.get("group_by")
+            group_date_field = (state.group_spec or {}).get("group_date_field") or arguments.get("group_date_field")
+            if group_by == "date" and group_date_field:
+                return f"{group_date_field} 기준으로 묶은 영업 현황을 정리했습니다."
+            if group_by == "department":
+                return "부서별로 묶은 영업 현황을 정리했습니다."
+            if group_by == "owner_name":
+                return "담당자별로 묶은 영업 현황을 정리했습니다."
+            return "조건별로 묶은 영업 현황을 정리했습니다."
 
         if decision.response_mode == SalesResponseMode.SUMMARY:
             if filter_keys:

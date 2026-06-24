@@ -27,6 +27,7 @@ class SalesToolName(str, Enum):
     REVENUE_BY_DEPARTMENT = "get_revenue_by_department"
     PROJECT_END_DUE = "get_project_end_due_projects"
     PROJECT_DETAIL = "get_sales_project_detail"
+    GROUP_SUMMARY = "get_sales_group_summary"
     QUERY = "query_sales_projects"
     SEARCH = "search_sales_projects"
     FILTER = "filter_sales_projects"
@@ -45,6 +46,7 @@ class SalesExecutionIntent(str, Enum):
     PROJECT_LIST = "project_list"
     PROJECT_DETAIL = "project_detail"
     RECOMMENDATION = "recommendation"
+    GROUP_SUMMARY = "group_summary"
 
 
 class SalesResponseMode(str, Enum):
@@ -52,6 +54,7 @@ class SalesResponseMode(str, Enum):
     LIST = "list"
     DETAIL = "detail"
     RECOMMENDATION = "recommendation"
+    GROUP_SUMMARY = "group_summary"
 
 
 class SalesExecutionPlan(BaseModel):
@@ -118,6 +121,7 @@ def build_sales_tool_router_prompt(planning_context: dict[str, Any]) -> str:
 tool 선택 기준:
 - 전체 현황, 상태별 현황, 담당자/부서 조건을 포함한 종합 요약 -> get_sales_summary
 - 사업 목록, 일정 목록, 상태 필터 목록, 키워드 검색, 키워드+필터 조합 -> query_sales_projects
+- 부서별/담당자별/상태별/날짜별로 묶어서 보여주는 요약은 get_sales_group_summary
 - 입찰/제안/계약/수금/종료 일정, 미수금, 담당자·부서별 매출처럼 실행 환경에 정확한 전용 tool이 있으면 해당 tool을 선택할 수 있다.
 - 특정 project_id 또는 한 사업 상세 -> get_sales_project_detail
 - 추천, follow-up 후보, 임박/연체 조치 제안 -> get_sales_recommendations
@@ -127,14 +131,20 @@ response_mode 규칙:
 - 사업 목록이면 list
 - 한 사업 상세면 detail
 - 추천 결과면 recommendation
+- 부서별/담당자별/날짜별로 묶는 요약이면 group_summary
 
 arguments 규칙:
 - query_sales_projects에는 keyword, sales_stage, contract_status, collection_status,
   inspection_status, owner_name, department, priority, date_field, date_from, date_to,
-  period, within_days, business_amount_min, business_amount_max, top 중 필요한 값만 넣는다.
+  period, within_days, business_amount_min, business_amount_max, group_by, group_date_field, top
+  중 필요한 값만 넣는다.
 - get_sales_summary에는 sales_stage, contract_status, collection_status,
   inspection_status, owner_name, department, priority, date_field, date_from, date_to,
   period, within_days, business_amount_min, business_amount_max 중 필요한 값만 넣는다.
+- get_sales_group_summary에는 sales_stage, contract_status, collection_status,
+  inspection_status, owner_name, department, priority, date_field, date_from, date_to,
+  period, within_days, business_amount_min, business_amount_max, group_by, group_date_field 중
+  필요한 값만 넣는다.
 - get_sales_project_detail에는 project_id만 넣는다.
 - 같은 요청에서 period와 date_from/date_to와 within_days를 불필요하게 중복 지정하지 않는다.
 
@@ -357,7 +367,11 @@ clarification이 필요하면 질문과 2개 이상의 선택지를 만든다.
         arguments.pop("period", None)
         arguments.pop("within_days", None)
 
-        if decision.tool_name == SalesToolName.QUERY:
+        if decision.tool_name in {
+            SalesToolName.QUERY,
+            SalesToolName.GROUP_SUMMARY,
+            SalesToolName.FILTER,
+        }:
             if "date_field" not in arguments:
                 date_field = self._infer_date_field(user_message)
                 if date_field:
@@ -369,6 +383,61 @@ clarification이 필요하면 질문과 2개 이상의 선택지를 만든다.
 
         if decision.tool_name == SalesToolName.SUMMARY:
             decision.arguments = arguments
+        return decision
+
+    @staticmethod
+    def _infer_group_by(user_message: str) -> tuple[str | None, str | None]:
+        normalized = "".join(user_message.split())
+        rules = (
+            (("부서별", "부서"), ("department", None)),
+            (("담당자별", "담당자"), ("owner_name", None)),
+            (("사업단계별", "단계별", "사업별"), ("sales_stage", None)),
+            (("계약상태별", "계약상태"), ("contract_status", None)),
+            (("수금상태별", "수금상태"), ("collection_status", None)),
+            (("검수상태별", "검수상태"), ("inspection_status", None)),
+            (("우선순위별", "우선순위"), ("priority", None)),
+            (("날짜별", "일자별"), ("date", None)),
+        )
+        for keywords, group in rules:
+            if any(keyword in normalized for keyword in keywords):
+                return group
+        return None, None
+
+    def _normalize_group_summary(
+        self,
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        if decision.status != SalesPlanStatus.READY:
+            return decision
+
+        arguments = dict(decision.arguments)
+        group_by = arguments.get("group_by")
+        group_date_field = arguments.get("group_date_field")
+
+        if not group_by:
+            inferred_group_by, inferred_group_date_field = self._infer_group_by(user_message)
+            if inferred_group_by:
+                group_by = inferred_group_by
+                arguments["group_by"] = inferred_group_by
+            if inferred_group_date_field:
+                group_date_field = inferred_group_date_field
+                arguments["group_date_field"] = inferred_group_date_field
+
+        if not group_by:
+            return decision
+
+        if group_by == "date" and not group_date_field:
+            date_field = arguments.get("date_field") or self._infer_date_field(user_message)
+            if date_field:
+                arguments["group_date_field"] = date_field
+                group_date_field = date_field
+
+        decision.tool_name = SalesToolName.GROUP_SUMMARY
+        decision.response_mode = SalesResponseMode.GROUP_SUMMARY
+        if decision.intent is None:
+            decision.intent = SalesExecutionIntent.GROUP_SUMMARY
+        decision.arguments = arguments
         return decision
 
     @staticmethod
@@ -407,4 +476,5 @@ clarification이 필요하면 질문과 2개 이상의 선택지를 만든다.
         if not isinstance(result, SalesExecutionPlan):
             result = SalesExecutionPlan.model_validate(result)
         reviewed = await self._review_ambiguity(user_message, result, planning_context)
+        reviewed = self._normalize_group_summary(user_message, reviewed)
         return self._normalize_explicit_month(user_message, reviewed)

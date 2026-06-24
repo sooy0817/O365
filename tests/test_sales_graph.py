@@ -100,6 +100,21 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(normalized["date_field"], "bid_due_date")
         self.assertEqual(normalized["within_days"], 3)
 
+    def test_group_summary_execution_mode_is_selected(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.GROUP_SUMMARY,
+            intent=SalesExecutionIntent.GROUP_SUMMARY,
+            response_mode=SalesResponseMode.GROUP_SUMMARY,
+            arguments={"group_by": "department"},
+            confidence=1.0,
+            reason="test",
+        )
+
+        mode = SalesGraphRunner._execution_mode_for(decision, [object()])
+
+        self.assertEqual(mode, "direct_group_engine")
+
 
 if __name__ == "__main__":
     unittest.main()

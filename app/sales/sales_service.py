@@ -275,6 +275,55 @@ class SalesService:
             "business_amount_max": business_amount_max,
         }
 
+    def _group_projects(
+        self,
+        projects: list[dict],
+        group_by: str,
+        group_date_field: str | None = None,
+    ) -> list[dict]:
+        if group_by == "date":
+            if not group_date_field:
+                raise ValueError("group_date_field is required when group_by is date.")
+            bucket_field = group_date_field
+        else:
+            bucket_field = group_by
+
+        grouped = defaultdict(
+            lambda: {
+                "project_count": 0,
+                "business_amount": 0.0,
+                "uncollected_amount": 0.0,
+                "expected_collection_amount": 0.0,
+            }
+        )
+        for project in projects:
+            if group_by == "date":
+                bucket_value = self._parse_date(project.get(bucket_field))
+                bucket = bucket_value.isoformat() if bucket_value else "미정"
+            else:
+                bucket = project.get(bucket_field) or "미정"
+            values = grouped[bucket]
+            values["project_count"] += 1
+            values["business_amount"] += self._to_number(project.get("business_amount"))
+            values["uncollected_amount"] += self._to_number(project.get("uncollected_amount"))
+            values["expected_collection_amount"] += sum(
+                schedule["amount"]
+                for schedule in project.get("matched_installments", [])
+            )
+
+        if group_by == "date":
+            sort_key = lambda item: (item[0] == "미정", item[0])
+        else:
+            sort_key = lambda item: (item[1]["business_amount"], item[1]["project_count"])
+
+        return [
+            {
+                "group": bucket,
+                **values,
+            }
+            for bucket, values in sorted(grouped.items(), key=sort_key, reverse=group_by != "date")
+        ]
+
     def get_sales_summary(
         self,
         hostname: str,
@@ -613,6 +662,55 @@ class SalesService:
                     reverse=True,
                 )
             ]
+        }
+
+    def get_sales_group_summary(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        group_by: str,
+        group_date_field: str | None = None,
+        sales_stage: str | None = None,
+        contract_status: str | None = None,
+        collection_status: str | None = None,
+        inspection_status: str | None = None,
+        owner_name: str | None = None,
+        department: str | None = None,
+        priority: str | None = None,
+        date_field: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        within_days: int | None = None,
+        business_amount_min: float | None = None,
+        business_amount_max: float | None = None,
+        top: int = 500,
+    ):
+        projects, filters = self._filter_projects_list(
+            self._projects(hostname, site_path, list_name, top),
+            sales_stage=sales_stage,
+            contract_status=contract_status,
+            collection_status=collection_status,
+            inspection_status=inspection_status,
+            owner_name=owner_name,
+            department=department,
+            priority=priority,
+            date_field=date_field,
+            date_from=date_from,
+            date_to=date_to,
+            period=period,
+            within_days=within_days,
+            business_amount_min=business_amount_min,
+            business_amount_max=business_amount_max,
+        )
+        grouped = self._group_projects(projects, group_by, group_date_field)
+        return {
+            "total_projects": len(projects),
+            "group_by": group_by,
+            "group_date_field": group_date_field,
+            "groups": grouped,
+            "filters": filters,
         }
 
     def get_owner_dashboard(

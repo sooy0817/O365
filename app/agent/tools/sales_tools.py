@@ -37,6 +37,16 @@ SUMMARY_FIELD_LABELS = {
     "priority": "우선순위",
 }
 
+GROUP_BY_LABELS = {
+    "department": "부서",
+    "owner_name": "담당자",
+    "sales_stage": "사업 단계",
+    "contract_status": "계약 상태",
+    "collection_status": "수금 상태",
+    "inspection_status": "검수 상태",
+    "priority": "우선순위",
+}
+
 
 def _get_sales_source_config() -> dict[str, str]:
     return {
@@ -137,6 +147,15 @@ def _summary_scope_text(filters: dict | None) -> str:
         elif amount_max is not None:
             parts.append(f"사업금액이 {amount_max} 이하인 사업")
     return ", ".join(parts) if parts else "전체 사업"
+
+
+def _group_scope_text(group_by: str | None, group_date_field: str | None) -> str:
+    if group_by == "date":
+        field_label = DATE_FIELD_LABELS.get(group_date_field or "", group_date_field or "날짜")
+        return f"{field_label}별"
+    if group_by in GROUP_BY_LABELS:
+        return f"{GROUP_BY_LABELS[group_by]}별"
+    return "그룹 요약"
 
 
 def create_sales_tools(access_token: str):
@@ -420,6 +439,54 @@ def create_sales_tools(access_token: str):
         )
 
     @tool
+    def get_sales_group_summary(
+        group_by: str,
+        group_date_field: str | None = None,
+        sales_stage: str | None = None,
+        contract_status: str | None = None,
+        collection_status: str | None = None,
+        inspection_status: str | None = None,
+        owner_name: str | None = None,
+        department: str | None = None,
+        priority: str | None = None,
+        date_field: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        within_days: int | None = None,
+        business_amount_min: float | None = None,
+        business_amount_max: float | None = None,
+    ) -> dict:
+        """부서, 담당자, 상태, 날짜 기준으로 필터된 사업을 묶어서 요약한다."""
+        result = service.get_sales_group_summary(
+            **source_args(),
+            group_by=group_by,
+            group_date_field=group_date_field,
+            sales_stage=sales_stage,
+            contract_status=contract_status,
+            collection_status=collection_status,
+            inspection_status=inspection_status,
+            owner_name=owner_name,
+            department=department,
+            priority=priority,
+            date_field=date_field,
+            date_from=date_from,
+            date_to=date_to,
+            period=period,
+            within_days=within_days,
+            business_amount_min=business_amount_min,
+            business_amount_max=business_amount_max,
+        )
+        scope = _summary_scope_text(result.get("filters"))
+        group_scope = _group_scope_text(result.get("group_by"), result.get("group_date_field"))
+        return build_tool_response(
+            type_="sales_group_summary",
+            title=f"{group_scope} 영업 현황",
+            message=f"{scope}을 {group_scope} 기준으로 묶은 결과입니다.",
+            data=result,
+        )
+
+    @tool
     def get_project_end_due_projects(
         period: str | None = "this_month",
         date_from: str | None = None,
@@ -612,6 +679,7 @@ def create_sales_tools(access_token: str):
         get_expected_revenue,
         get_revenue_by_manager,
         get_revenue_by_department,
+        get_sales_group_summary,
         get_project_end_due_projects,
         get_sales_project_detail,
         query_sales_projects,
