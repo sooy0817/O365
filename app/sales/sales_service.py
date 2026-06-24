@@ -842,12 +842,49 @@ class SalesService:
             business_amount_min=business_amount_min,
             business_amount_max=business_amount_max,
         )
+        if date_field:
+            matched = sorted(
+                matched,
+                key=lambda project: (
+                    self._parse_date(project.get(date_field)) is None,
+                    self._parse_date(project.get(date_field)) or date.max,
+                ),
+            )
+        else:
+            matched = sorted(
+                matched,
+                key=lambda project: self._to_number(project.get("business_amount")),
+                reverse=True,
+            )
+
+        total_business_amount = sum(
+            self._to_number(project.get("business_amount")) for project in matched
+        )
+        owner_counts = defaultdict(int)
+        owner_amounts = defaultdict(float)
+        for project in matched:
+            owner = project.get("owner_name") or "미정"
+            owner_counts[owner] += 1
+            owner_amounts[owner] += self._to_number(project.get("business_amount"))
+
+        returned_projects = matched[:top]
         return {
             "keyword": keyword,
-            "count": len(matched[:top]),
+            "count": len(matched),
+            "returned_count": len(returned_projects),
+            "total_business_amount": total_business_amount,
+            "average_business_amount": (
+                total_business_amount / len(matched) if matched else 0.0
+            ),
+            "max_business_amount": max(
+                (self._to_number(project.get("business_amount")) for project in matched),
+                default=0.0,
+            ),
+            "owner_counts": dict(owner_counts),
+            "owner_amounts": dict(owner_amounts),
             "match_mode": "all",
             "filters": filters,
-            "projects": matched[:top],
+            "projects": returned_projects,
         }
 
     def filter_sales_projects(

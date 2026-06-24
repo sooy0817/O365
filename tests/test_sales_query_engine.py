@@ -55,6 +55,11 @@ def test_query_sales_projects_combines_keyword_and_structured_filters():
     assert result["filters"]["owner_name"] == "박대리"
     assert result["filters"]["contract_status"] == "진행중"
     assert result["keyword"] == "AI"
+    assert result["returned_count"] == 1
+    assert result["total_business_amount"] == 97000000
+    assert result["average_business_amount"] == 97000000
+    assert result["max_business_amount"] == 97000000
+    assert result["owner_counts"] == {"박대리": 1}
 
 
 def test_filter_sales_projects_still_applies_and_logic():

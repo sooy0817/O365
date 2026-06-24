@@ -154,6 +154,8 @@ tool 선택 기준:
 - 전체 현황, 상태별 현황, 담당자/부서 조건을 포함한 종합 요약 -> get_sales_summary
 - 사업 목록, 일정 목록, 상태 필터 목록, 키워드 검색, 키워드+필터 조합 -> query_sales_projects
 - 부서별/담당자별/상태별/날짜별로 묶어서 보여주는 요약은 get_sales_group_summary
+- "보여줘", "목록", "찾아줘", "어떤 사업"은 명시적인 "~별/집계/분포/통계"가 없는 한
+  query_sales_projects와 list 응답을 사용한다. 필터 필드명이 등장했다는 이유만으로 group_by하지 않는다.
 - 입찰/제안/계약/수금/종료 일정, 미수금, 담당자·부서별 매출처럼 실행 환경에 정확한 전용 tool이 있으면 해당 tool을 선택할 수 있다.
 - 특정 project_id 또는 한 사업 상세 -> get_sales_project_detail
 - 추천, follow-up 후보, 임박/연체 조치 제안 -> get_sales_recommendations
@@ -448,16 +450,40 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
             (("부서별", "부서기준", "부서단위"), ("department", None)),
             (("담당자별", "담당자기준", "담당자단위"), ("owner_name", None)),
             (("사업단계별", "단계별", "사업단계기준"), ("sales_stage", None)),
-            (("계약상태별", "계약상태"), ("contract_status", None)),
-            (("수금상태별", "수금상태"), ("collection_status", None)),
-            (("검수상태별", "검수상태"), ("inspection_status", None)),
-            (("우선순위별", "우선순위"), ("priority", None)),
+            (("계약상태별", "계약상태기준", "계약상태단위"), ("contract_status", None)),
+            (("수금상태별", "수금상태기준", "수금상태단위"), ("collection_status", None)),
+            (("검수상태별", "검수상태기준", "검수상태단위"), ("inspection_status", None)),
+            (("우선순위별", "우선순위기준", "우선순위단위"), ("priority", None)),
             (("날짜별", "일자별"), ("date", None)),
         )
         for keywords, group in rules:
             if any(keyword in normalized for keyword in keywords):
                 return group
         return None, None
+
+    @staticmethod
+    def _normalize_response_intent(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        if decision.status != SalesPlanStatus.READY:
+            return decision
+        normalized = "".join(user_message.split())
+        list_cues = ("보여줘", "보여줘", "목록", "찾아줘", "어떤사업", "사업들")
+        aggregation_cues = ("별", "집계", "분포", "통계", "순위", "그룹", "묶어")
+        wants_list = any(cue in normalized for cue in list_cues)
+        wants_aggregation = any(cue in normalized for cue in aggregation_cues)
+        if not wants_list or wants_aggregation:
+            return decision
+
+        arguments = dict(decision.arguments or {})
+        arguments.pop("group_by", None)
+        arguments.pop("group_date_field", None)
+        decision.tool_name = SalesToolName.QUERY
+        decision.intent = SalesExecutionIntent.PROJECT_LIST
+        decision.response_mode = SalesResponseMode.LIST
+        decision.arguments = arguments
+        return decision
 
     def _normalize_group_summary(
         self,
@@ -622,6 +648,7 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         if not isinstance(result, SalesExecutionPlan):
             result = SalesExecutionPlan.model_validate(result)
         result = self._normalize_unique_status(user_message, result)
+        result = self._normalize_response_intent(user_message, result)
         normalized = self._normalize_group_summary(user_message, result)
         normalized = self._normalize_date_scope(user_message, normalized)
         # An explicit grouping phrase such as "부서별 요약" fully defines the

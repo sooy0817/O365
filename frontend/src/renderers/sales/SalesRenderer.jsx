@@ -123,9 +123,22 @@ function ProjectCard({ project, showCollection = false }) {
 
 function ProjectListBody({ data, showCollection = false }) {
   const projects = data.projects ?? [];
+  const totalCount = data.count ?? data.project_count ?? projects.length;
+  const returnedCount = data.returned_count ?? projects.length;
   return (
     <>
-      <div className="salesResultCount">총 {data.count ?? data.project_count ?? projects.length}건</div>
+      {data.total_business_amount != null && (
+        <div className="salesMetrics">
+          <Metric label="대상 사업" value={totalCount} />
+          <Metric label="총 사업금액" value={data.total_business_amount} money />
+          <Metric label="평균 사업금액" value={data.average_business_amount} money />
+          <Metric label="최대 사업금액" value={data.max_business_amount} money />
+        </div>
+      )}
+      <CountList title="담당자별 분포" values={data.owner_counts} amounts={data.owner_amounts} />
+      <div className="salesResultCount">
+        총 {totalCount}건{returnedCount < totalCount ? ` 중 상위 ${returnedCount}건` : ""}
+      </div>
       {projects.length === 0 ? (
         <div className="empty">조건에 해당하는 사업이 없습니다.</div>
       ) : (

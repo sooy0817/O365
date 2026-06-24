@@ -536,7 +536,7 @@ def create_sales_tools(access_token: str):
         within_days: int | None = None,
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
-        top: int = 20,
+        top: int = 10,
     ) -> dict:
         """키워드와 구조화된 영업 필터를 함께 적용해 사업 목록을 조회한다."""
         result = service.query_sales_projects(

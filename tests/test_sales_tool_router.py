@@ -175,6 +175,30 @@ class SalesToolRouterTests(unittest.TestCase):
         self.assertEqual(normalized.arguments["contract_status"], "진행중")
         self.assertEqual(normalized.arguments["business_amount_min"], 100_000_000)
 
+    def test_show_projects_overrides_incorrect_group_summary_plan(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.GROUP_SUMMARY,
+            intent=SalesExecutionIntent.GROUP_SUMMARY,
+            response_mode=SalesResponseMode.GROUP_SUMMARY,
+            arguments={
+                "contract_status": "진행중",
+                "business_amount_min": 100_000_000,
+                "group_by": "contract_status",
+            },
+            confidence=0.9,
+            reason="test",
+        )
+
+        normalized = SalesToolRouter._normalize_response_intent(
+            "계약상태가 진행중이고 사업금액 1억 이상인 사업 보여줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.tool_name, SalesToolName.QUERY)
+        self.assertEqual(normalized.response_mode, SalesResponseMode.LIST)
+        self.assertNotIn("group_by", normalized.arguments)
+
 
 if __name__ == "__main__":
     unittest.main()
