@@ -1,5 +1,10 @@
 import PayloadRenderer from "../../renderers/PayloadRenderer";
 
+const LABELS = {
+  me: "\uB098",
+  loading: "\uBD84\uC11D \uC911\uC785\uB2C8\uB2E4...",
+};
+
 export default function MessageList({ messages, loading, onSelectClarification }) {
   return (
     <section className="messages">
@@ -12,7 +17,7 @@ export default function MessageList({ messages, loading, onSelectClarification }
         >
           <div className="bubble">
             <div className="role">
-              {message.role === "user" ? "나" : "O365 Assistant"}
+              {message.role === "user" ? LABELS.me : "O365 Assistant"}
             </div>
 
             {message.role === "assistant" ? (
@@ -35,7 +40,7 @@ export default function MessageList({ messages, loading, onSelectClarification }
         <div className="messageRow assistant">
           <div className="bubble">
             <div className="role">O365 Assistant</div>
-            <div className="content">분석 중...</div>
+            <div className="content">{LABELS.loading}</div>
           </div>
         </div>
       )}

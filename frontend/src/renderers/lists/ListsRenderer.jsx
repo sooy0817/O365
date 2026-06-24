@@ -70,6 +70,42 @@ export function TeamListsRenderer({ payload }) {
   );
 }
 
+export function SiteListsRenderer({ payload }) {
+  const lists = payload?.data?.lists ?? [];
+  const siteName = payload?.data?.site_name || payload?.data?.site_path;
+  const title = payload?.title || "사이트 목록";
+
+  return (
+    <ResultCard badge="Lists" title={title}>
+      {siteName && <div className="structuredMessage">사이트: {siteName}</div>}
+
+      {lists.length === 0 ? (
+        <div className="empty">이 사이트에 목록이 없어요.</div>
+      ) : (
+        <div className="genericList">
+          {lists.map((list, index) => {
+            const name =
+              list.display_name || list.displayName || list.name || "목록 이름 없음";
+            const url = list.web_url || list.webUrl;
+
+            return (
+              <div className="dataItem" key={list.id ?? index}>
+                <div className="itemTitle">
+                  {index + 1}. {name}
+                </div>
+                <Field label="내부 이름">{list.name}</Field>
+                <Field label="링크">
+                  <OpenLink href={url}>SharePoint에서 보기</OpenLink>
+                </Field>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </ResultCard>
+  );
+}
+
 export function ListItemsRenderer({ payload }) {
   const items = payload?.data?.items ?? [];
   const listName = payload?.data?.list_name;

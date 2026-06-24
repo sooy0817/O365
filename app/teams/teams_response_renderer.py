@@ -261,6 +261,22 @@ def _render_team_lists(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_site_lists(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    lists = data.get("lists") or []
+    lines = [f"**📚 {_title(payload, '사이트 목록')}**"]
+    if data.get("site_name") or data.get("site_path"):
+        lines.append(f"사이트: {data.get('site_name') or data.get('site_path')}")
+    if not lists:
+        return "\n\n".join([*lines, "이 사이트에 표시할 목록이 없어요."])
+    for index, item in enumerate(lists[:MAX_ITEMS], start=1):
+        name = item.get("display_name") or item.get("displayName") or item.get("name") or "목록 이름 없음"
+        url = item.get("web_url") or item.get("webUrl")
+        lines.append(f"{index}. [{name}]({url})" if url else f"{index}. {name}")
+    _append_truncation(lines, len(lists))
+    return "\n".join(lines)
+
+
 def _render_list_items(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
     items = data.get("items") or []
@@ -298,9 +314,7 @@ def _render_sales_summary(payload: dict[str, Any]) -> str:
                     "",
                     f"{index}. **{_value(owner.get('owner_name'), '담당자 미정')}**",
                     f"   - 사업: {_value(owner.get('project_count'), '0')}건",
-                    f"   - 예상 매출: {_money(owner.get('expected_amount'))}",
-                    f"   - 예상 이익: {_money(owner.get('expected_profit'))}",
-                    f"   - 미수금: {_money(owner.get('unpaid_amount'))}",
+                    f"   - 사업금액: {_money(owner.get('amount'))}",
                 ]
             )
         _append_truncation(lines, len(owners))
@@ -310,19 +324,15 @@ def _render_sales_summary(payload: dict[str, Any]) -> str:
         [
             "",
             f"- 전체 사업: {_value(data.get('total_projects'), '0')}건",
-            f"- 예상 매출: {_money(data.get('total_expected_amount'))}",
-            f"- 예상 이익: {_money(data.get('total_expected_profit'))}",
-            f"- 미수금: {_money(data.get('total_unpaid_amount'))}",
-            f"- 계약 예정: {_value(data.get('contract_due_count'), '0')}건",
-            f"- 납품 예정: {_value(data.get('delivery_due_count'), '0')}건",
-            f"- 수금 예정: {_value(data.get('payment_due_count'), '0')}건",
-            f"- 수금 연체: {_value(data.get('overdue_payment_count'), '0')}건",
+            f"- 전체 사업금액: {_money(data.get('total_business_amount'))}",
+            f"- 미수 예정금액: {_money(data.get('total_uncollected_amount'))}",
         ]
     )
     for label, key in (
         ("사업 단계", "stage_counts"),
         ("계약 상태", "contract_status_counts"),
-        ("수금 상태", "payment_status_counts"),
+        ("수금 상태", "collection_status_counts"),
+        ("검수 상태", "inspection_status_counts"),
     ):
         values = data.get(key) or {}
         if values:
@@ -345,7 +355,7 @@ def _render_sales_pipeline(payload: dict[str, Any]) -> str:
     for index, stage in enumerate(stages[:MAX_ITEMS], start=1):
         lines.append(
             f"{index}. **{_value(stage.get('sales_stage'), '단계 미정')}** · "
-            f"{_value(stage.get('count'), '0')}건 · {_money(stage.get('expected_amount'))}"
+            f"{_value(stage.get('count'), '0')}건 · {_money(stage.get('business_amount'))}"
         )
     _append_truncation(lines, len(stages))
     return "\n".join(lines)
@@ -361,18 +371,86 @@ def _append_sales_project(lines: list[str], project: dict[str, Any], index: int 
             f"   - 담당자: {_value(project.get('owner_name'), '미정')}",
             f"   - 단계/계약: {_value(project.get('sales_stage'))} / {_value(project.get('contract_status'))}",
             f"   - 계약 예정: {_value(project.get('contract_due_date'))}",
-            f"   - 납품 예정: {_value(project.get('delivery_due_date'))}",
-            f"   - 수금 예정: {_value(project.get('payment_due_date'))}",
             f"   - 입찰 마감: {_value(project.get('bid_due_date'))}",
             f"   - 제안서 제출: {_value(project.get('proposal_due_date'))}",
             f"   - 프로젝트 종료: {_value(project.get('project_end_date'))}",
-            f"   - 예상 매출: {_money(project.get('expected_amount'))}",
-            f"   - 미수금: {_money(project.get('unpaid_amount'))}",
+            f"   - 사업금액: {_money(project.get('business_amount'))}",
             f"   - 사업 ID: {_value(project.get('project_id'))}",
         ]
     )
-    if project.get("next_action"):
-        lines.append(f"   - 다음 업무: {project['next_action']}")
+    optional_fields = (
+        ("부서", "department", False),
+        ("구분", "project_type", False),
+        ("산업군", "industry", False),
+        ("우선순위", "priority", False),
+        ("계약일", "contract_date", False),
+        ("지급조건", "payment_terms", False),
+        ("착수 예정", "start_due_date", False),
+        ("수금상태", "collection_status", False),
+        ("검수상태", "inspection_status", False),
+        ("세금계산서 발행일", "tax_invoice_date", False),
+    )
+    for label, key, is_money in optional_fields:
+        value = project.get(key)
+        if value in (None, ""):
+            continue
+        lines.append(f"   - {label}: {_money(value) if is_money else value}")
+    if project.get("memo"):
+        lines.append(f"   - 메모: {project['memo']}")
+    for schedule in project.get("matched_installments") or []:
+        lines.append(
+            f"   - **{schedule.get('label')}**: {_money(schedule.get('amount'))} · "
+            f"예정 {_value(schedule.get('due_date'))} · {_value(schedule.get('status'))}"
+        )
+
+
+def _render_sales_collection_list(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    lines = [f"**💰 {_title(payload, '수금 일정')}**"]
+    if payload.get("message"):
+        lines.extend(["", str(payload["message"])])
+    amount = data.get("total_expected_collection_amount", data.get("total_overdue_amount"))
+    lines.extend(["", f"총 {_value(data.get('count'), '0')}건 · 대상 금액 {_money(amount)}"])
+    for index, project in enumerate((data.get("projects") or [])[:MAX_ITEMS], start=1):
+        _append_sales_project(lines, project, index)
+    _append_truncation(lines, len(data.get("projects") or []))
+    return "\n".join(lines)
+
+
+def _render_sales_amount_summary(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    amount = data.get("total_business_amount", data.get("expected_revenue"))
+    lines = [
+        f"**💵 {_title(payload, '영업 금액 분석')}**",
+        "",
+        f"대상 {_value(data.get('count', data.get('project_count')), '0')}건 · 합계 {_money(amount)}",
+    ]
+    for index, project in enumerate((data.get("projects") or [])[:MAX_ITEMS], start=1):
+        _append_sales_project(lines, project, index)
+    _append_truncation(lines, len(data.get("projects") or []))
+    return "\n".join(lines)
+
+
+def _render_sales_ranking(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    lines = [f"**🏆 {_title(payload, '담당자별 매출 순위')}**", ""]
+    for index, item in enumerate((data.get("managers") or [])[:MAX_ITEMS], start=1):
+        lines.append(
+            f"{index}. **{_value(item.get('owner_name'), '미정')}** · "
+            f"{_value(item.get('project_count'), '0')}건 · {_money(item.get('amount'))}"
+        )
+    return "\n".join(lines)
+
+
+def _render_sales_group_summary(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    lines = [f"**📊 {_title(payload, '부서별 매출 현황')}**", ""]
+    for index, item in enumerate((data.get("departments") or [])[:MAX_ITEMS], start=1):
+        lines.append(
+            f"{index}. **{_value(item.get('department'), '미정')}** · "
+            f"{_value(item.get('project_count'), '0')}건 · {_money(item.get('amount'))}"
+        )
+    return "\n".join(lines)
 
 
 def _render_sales_project_list(payload: dict[str, Any]) -> str:
@@ -462,11 +540,16 @@ RENDERERS: dict[str, Renderer] = {
     "notification_confirm_required": _render_notification_result,
     "teams_list": _render_teams_list,
     "team_lists": _render_team_lists,
+    "site_lists": _render_site_lists,
     "list_items": _render_list_items,
     "sales_summary": _render_sales_summary,
     "sales_pipeline": _render_sales_pipeline,
     "sales_project_list": _render_sales_project_list,
     "sales_project_detail": _render_sales_project_detail,
+    "sales_collection_list": _render_sales_collection_list,
+    "sales_amount_summary": _render_sales_amount_summary,
+    "sales_ranking": _render_sales_ranking,
+    "sales_group_summary": _render_sales_group_summary,
     "sales_recommendations": _render_sales_recommendations,
     "document_search": _render_generic,
     "document_content": _render_generic,

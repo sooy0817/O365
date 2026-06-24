@@ -87,6 +87,9 @@ class TraceHandle:
         except Exception as error:
             print("[Langfuse Update Error]", error)
 
+    def event(self, name: str, **data: Any) -> None:
+        self.update(metadata={name: sanitize(data)})
+
 
 @contextmanager
 def trace_request(
@@ -146,6 +149,74 @@ def trace_request(
             stack.close()
         except Exception as error:
             print("[Langfuse Close Error]", error)
+
+
+@contextmanager
+def trace_step(
+    *,
+    name: str,
+    input_data: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    tags: list[str] | None = None,
+) -> Iterator[TraceHandle]:
+    settings = get_langfuse_settings()
+    if not (settings.enabled and settings.configured):
+        yield TraceHandle()
+        return
+
+    stack = ExitStack()
+    try:
+        from langfuse import get_client
+
+        client = get_client()
+        safe_input = (
+            sanitize(input_data)
+            if settings.capture_content
+            else {"content": "[REDACTED]", "length": len(str(input_data))}
+            if input_data is not None
+            else None
+        )
+        safe_metadata = sanitize(metadata or {})
+        safe_metadata["capture_content"] = settings.capture_content
+        if tags:
+            safe_metadata["tags"] = tags
+
+        span = stack.enter_context(
+            client.start_as_current_observation(
+                name=name,
+                as_type="span",
+                input=safe_input,
+                metadata=safe_metadata,
+            )
+        )
+    except Exception as error:
+        print("[Langfuse Step Trace Error]", error)
+        stack.close()
+        yield TraceHandle()
+        return
+
+    try:
+        yield TraceHandle(span)
+    except Exception as error:
+        safe_message = str(sanitize(str(error)))[:1000]
+        try:
+            span.update(
+                output={
+                    "success": False,
+                    "error_type": type(error).__name__,
+                    "message": safe_message,
+                },
+                level="ERROR",
+                status_message=safe_message,
+            )
+        except Exception as update_error:
+            print("[Langfuse Step Error Update Error]", update_error)
+        raise
+    finally:
+        try:
+            stack.close()
+        except Exception as error:
+            print("[Langfuse Step Close Error]", error)
 
 
 def get_langchain_callbacks() -> list[Any]:

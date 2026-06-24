@@ -8,6 +8,7 @@ from app.observability.langfuse_tracing import (
     get_langfuse_settings,
     sanitize,
     trace_request,
+    trace_step,
 )
 
 
@@ -32,6 +33,14 @@ class LangfuseTracingTests(unittest.TestCase):
                 input_data={"message": "hello"},
             ) as trace:
                 trace.update(output={"ok": True})
+                trace.event("planner", tool="get_sales_summary")
+
+            with trace_step(
+                name="sales-plan",
+                input_data={"message": "hello"},
+                metadata={"component": "sales-planner"},
+            ) as step:
+                step.update(output={"tool_name": "get_sales_summary"})
 
     def test_sensitive_values_are_redacted(self):
         value = sanitize(

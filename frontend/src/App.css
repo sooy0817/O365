@@ -2,42 +2,67 @@
   box-sizing: border-box;
 }
 
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
   margin: 0;
   font-family: "Segoe UI", Pretendard, Arial, sans-serif;
-  background: #f5f5f7;
-  color: #242424;
+  background:
+    radial-gradient(circle at top left, rgba(186, 230, 253, 0.55), transparent 30%),
+    linear-gradient(180deg, #f5f9fc 0%, #eef3f7 100%);
+  color: #1f2937;
+}
+
+.appShell {
+  height: 100dvh;
+  width: 100%;
+  padding: 14px;
 }
 
 .app {
   display: flex;
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
+  gap: 14px;
+  overflow: hidden;
 }
 
 .sidebar {
-  width: 280px;
-  background: #ffffff;
-  border-right: 1px solid #e5e5e5;
-  padding: 24px;
+  width: 312px;
+  flex: 0 0 312px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(209, 219, 229, 0.8);
+  border-radius: 24px;
+  padding: 22px 18px;
+  overflow-y: auto;
+  backdrop-filter: blur(14px);
 }
 
 .brand {
   display: flex;
   gap: 12px;
   align-items: center;
-  margin-bottom: 32px;
+  margin-bottom: 18px;
 }
 
 .brandIcon {
   width: 42px;
   height: 42px;
   border-radius: 12px;
-  background: #6264a7;
+  background: linear-gradient(135deg, #0f766e, #0ea5a4);
   color: white;
   display: grid;
   place-items: center;
   font-weight: 700;
+  box-shadow: 0 12px 28px rgba(15, 118, 110, 0.24);
+}
+
+.brandCopy {
+  min-width: 0;
 }
 
 .brand h1 {
@@ -51,11 +76,64 @@ body {
   color: #6b6b6b;
 }
 
-.sectionTitle {
-  font-size: 13px;
+.authBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.authPill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: #e5e7eb;
+  color: #4b5563;
+  font-size: 12px;
   font-weight: 700;
-  color: #6b6b6b;
-  margin-bottom: 12px;
+}
+
+.authPill.connected {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.authActions {
+  display: flex;
+  gap: 8px;
+}
+
+.miniButton {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1f2937;
+  border-radius: 999px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.miniButton.primary {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+
+.sidebarSectionHeading {
+  font-size: 12px;
+  font-weight: 800;
+  color: #64748b;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 10px;
 }
 
 .quickList {
@@ -64,19 +142,73 @@ body {
   gap: 8px;
 }
 
-.quickButton {
-  border: 1px solid #e1e1e1;
-  background: #fafafa;
-  border-radius: 10px;
-  padding: 12px;
-  text-align: left;
+.quickGroups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sidebarGroup {
+  border: 1px solid #dde7ef;
+  border-radius: 16px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.sidebarGroup[open] {
+  box-shadow: 0 10px 24px rgba(148, 163, 184, 0.15);
+}
+
+.sidebarGroupSummary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
   cursor: pointer;
   font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.sidebarGroupSummary::-webkit-details-marker {
+  display: none;
+}
+
+.sidebarGroupChevron {
+  color: #64748b;
+  transition: transform 0.2s ease;
+}
+
+.sidebarGroup[open] .sidebarGroupChevron {
+  transform: rotate(180deg);
+}
+
+.sidebarGroup .quickList {
+  padding: 0 12px 12px;
+}
+
+.quickButton {
+  border: 1px solid #dbe4ea;
+  background: #f8fbfc;
+  border-radius: 12px;
+  padding: 12px 13px;
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.35;
+  color: #1f2937;
+  transition:
+    transform 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease;
 }
 
 .quickButton:hover {
-  background: #f0f0ff;
-  border-color: #6264a7;
+  background: #eef8f7;
+  border-color: #14b8a6;
+  transform: translateY(-1px);
 }
 
 .chat {
@@ -84,47 +216,56 @@ body {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(209, 219, 229, 0.8);
+  border-radius: 28px;
+  backdrop-filter: blur(12px);
 }
 
 .chatHeader {
-  height: 86px;
-  background: #ffffff;
-  border-bottom: 1px solid #e5e5e5;
-  padding: 18px 28px;
+  min-height: 74px;
+  background: rgba(255, 255, 255, 0.88);
+  border-bottom: 1px solid #e5e7eb;
+  padding: 14px 24px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 16px;
 }
 
 .chatHeader h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 17px;
 }
 
 .chatHeader p {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: #6b6b6b;
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .status {
-  background: #e7f6e7;
-  color: #107c10;
+  background: #dcfce7;
+  color: #166534;
   border-radius: 999px;
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .messages {
   flex: 1;
   overflow-y: auto;
-  padding: 28px;
+  min-height: 0;
+  padding: 22px 24px 28px;
 }
 
 .messageRow {
   display: flex;
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
 .messageRow.user {
@@ -136,26 +277,35 @@ body {
 }
 
 .bubble {
-  max-width: 720px;
-  border-radius: 16px;
-  padding: 14px 16px;
-  background: #ffffff;
+  width: min(100%, 680px);
+  border-radius: 22px;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.96);
   border: 1px solid #e6e6e6;
   white-space: pre-wrap;
   line-height: 1.55;
+  box-shadow: 0 10px 26px rgba(148, 163, 184, 0.1);
+}
+
+.messageRow.assistant .bubble {
+  border-top-left-radius: 8px;
 }
 
 .messageRow.user .bubble {
-  background: #6264a7;
+  width: min(100%, 520px);
+  border-top-right-radius: 8px;
+  margin-left: 56px;
+  background: linear-gradient(135deg, #0f766e, #0ea5a4);
   color: white;
-  border-color: #6264a7;
+  border-color: #0f766e;
+  box-shadow: 0 14px 28px rgba(15, 118, 110, 0.2);
 }
 
 .role {
   font-size: 12px;
   font-weight: 700;
-  margin-bottom: 6px;
-  opacity: 0.8;
+  margin-bottom: 8px;
+  opacity: 0.68;
 }
 
 .content {
@@ -163,11 +313,12 @@ body {
 }
 
 .composer {
-  background: #ffffff;
-  border-top: 1px solid #e5e5e5;
+  background: rgba(255, 255, 255, 0.92);
+  border-top: 1px solid #e5e7eb;
   padding: 16px 24px;
   display: flex;
   gap: 12px;
+  align-items: flex-end;
 }
 
 .composer textarea {
@@ -179,20 +330,23 @@ body {
   font-size: 15px;
   font-family: inherit;
   outline: none;
+  min-height: 56px;
+  max-height: 180px;
 }
 
 .composer textarea:focus {
-  border-color: #6264a7;
+  border-color: #14b8a6;
 }
 
 .composer button {
   width: 88px;
   border: none;
   border-radius: 12px;
-  background: #6264a7;
+  background: #0f766e;
   color: white;
   font-weight: 700;
   cursor: pointer;
+  height: 56px;
 }
 
 .composer button:disabled {
@@ -203,7 +357,8 @@ body {
 .structuredCard {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  padding: 4px 2px 2px;
 }
 
 .structuredHeader {
@@ -215,14 +370,13 @@ body {
 
 .structuredType {
   font-size: 11px;
-  color: #6b7280;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: #7c8aa0;
+  letter-spacing: 0.02em;
 }
 
 .structuredTitle {
-  margin-top: 3px;
-  font-size: 16px;
+  margin-top: 1px;
+  font-size: 14px;
   font-weight: 700;
   color: #111827;
 }
@@ -230,6 +384,7 @@ body {
 .structuredMessage {
   font-size: 14px;
   color: #374151;
+  line-height: 1.6;
 }
 
 .genericList {
@@ -242,9 +397,9 @@ body {
   width: 100%;
   box-sizing: border-box;
   padding: 14px;
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-  background: #fafafa;
+  border: 1px solid #e7edf3;
+  border-radius: 16px;
+  background: #fbfdff;
 }
 
 .calendarItem {
@@ -392,4 +547,62 @@ body {
 
 .conflictItem {
   border-left: 4px solid #f59e0b;
+}
+
+@media (max-width: 1100px) {
+  .appShell {
+    padding: 10px;
+  }
+
+  .app {
+    flex-direction: column;
+  }
+
+  .sidebar {
+    width: 100%;
+    flex-basis: auto;
+    max-height: 42dvh;
+  }
+
+  .chatHeader {
+    padding: 16px 18px;
+  }
+
+  .messages {
+    padding: 18px;
+  }
+
+  .composer {
+    padding: 14px 18px;
+  }
+}
+
+@media (max-width: 720px) {
+  .authBar,
+  .chatHeader {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .authActions {
+    width: 100%;
+  }
+
+  .miniButton {
+    flex: 1;
+  }
+
+  .composer {
+    flex-direction: column;
+  }
+
+  .composer button {
+    width: 100%;
+  }
+
+  .bubble,
+  .messageRow.user .bubble {
+    width: 100%;
+    margin-left: 0;
+  }
 }

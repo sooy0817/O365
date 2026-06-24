@@ -1,28 +1,88 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from app.sales.sales_schema import SALES_COLUMN_MAPPING
 
 
+KST = ZoneInfo("Asia/Seoul")
+
 DATE_KEYS = {
-    "contract_due_date",
-    "delivery_due_date",
-    "payment_due_date",
     "bid_due_date",
     "proposal_due_date",
+    "contract_due_date",
+    "contract_date",
+    "start_due_date",
     "project_end_date",
+    "advance_due_date",
+    "advance_collected_date",
+    "interim_due_date",
+    "interim_collected_date",
+    "balance_due_date",
+    "balance_collected_date",
+    "tax_invoice_date",
+}
+
+NUMBER_KEYS = {
+    "business_amount",
+    "advance_rate",
+    "interim_rate",
+    "balance_rate",
 }
 
 
-def excel_serial_to_date(value):
+def normalize_sales_date(value):
     if value is None or value == "":
         return None
 
-    if isinstance(value, str):
-        return value
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(KST)
+        return value.date().isoformat()
+
+    if isinstance(value, date):
+        return value.isoformat()
+
+    if isinstance(value, (int, float)):
+        try:
+            serial = float(value)
+            if serial == 0:
+                return None
+            return (datetime(1899, 12, 30) + timedelta(days=serial)).date().isoformat()
+        except (TypeError, ValueError, OverflowError):
+            return value
+
+    text = str(value).strip()
+    if not text:
+        return None
 
     try:
-        return (datetime(1899, 12, 30) + timedelta(days=float(value))).date().isoformat()
-    except Exception:
+        serial = float(text)
+        if serial == 0:
+            return None
+        return (datetime(1899, 12, 30) + timedelta(days=serial)).date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        pass
+
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(KST)
+        return parsed.date().isoformat()
+    except ValueError:
+        pass
+
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        return value
+
+
+def normalize_number(value):
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
         return value
 
 
@@ -49,7 +109,9 @@ def normalize_sales_items(raw_items: list[dict], columns: list[dict]):
                 continue
 
             if canonical_key in DATE_KEYS:
-                value = excel_serial_to_date(value)
+                value = normalize_sales_date(value)
+            elif canonical_key in NUMBER_KEYS:
+                value = normalize_number(value)
 
             sales_fields[canonical_key] = value
 

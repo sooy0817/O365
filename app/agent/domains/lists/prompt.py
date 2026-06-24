@@ -8,6 +8,8 @@ def build_lists_prompt() -> str:
 3. 사용자가 List 이름이나 직전 결과의 번호를 선택하면 선택된 team_name과 실제 list_name으로 get_list_items를 호출한다.
 4. 번호 자체를 team_name이나 list_name으로 전달하지 않는다.
 5. 같은 thread의 직전 tool 결과에서 이름과 ID를 복원한다.
+6. SharePoint 사이트 경로를 직접 말한 경우에는 get_site_lists_by_path를 먼저 호출해 그 사이트에 있는 목록들을 보여준다.
+7. 사이트 안에 목록이 여러 개면 사용자가 고르기 쉽게 번호와 표시 이름을 함께 보여준다.
 
 분류 경계:
 - List의 행, 항목, 컬럼을 보여 달라는 요청만 LISTS다.

@@ -1,0 +1,769 @@
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from langchain_core.messages import ToolMessage
+from langgraph.prebuilt import create_react_agent
+
+from app.agent.domains.sales.tool_router import (
+    SalesExecutionPlan,
+    SalesPlanStatus,
+    SalesResponseMode,
+    SalesToolName,
+    SalesToolRouter,
+)
+from app.observability.langfuse_tracing import get_langchain_config, trace_step
+
+
+@dataclass
+class SalesGraphState:
+    user_message: str
+    thread_id: str
+    planning_context: dict[str, Any]
+    tools: list[object]
+    decision: SalesExecutionPlan | None = None
+    selected_tools: list[object] = field(default_factory=list)
+    execution_mode: str | None = None
+    query_spec: dict[str, Any] = field(default_factory=dict)
+    raw_result: dict[str, Any] | None = None
+    aggregated_result: dict[str, Any] | None = None
+    response_message: str | None = None
+    final_response: dict[str, Any] | None = None
+
+
+class SalesGraphRunner:
+    def __init__(
+        self,
+        *,
+        llm: Any,
+        tool_router: SalesToolRouter,
+        checkpointer: Any,
+        prompt: str,
+        domain_name: str = "sales",
+    ):
+        self.llm = llm
+        self.tool_router = tool_router
+        self.checkpointer = checkpointer
+        self.prompt = prompt
+        self.domain_name = domain_name
+
+    async def run(
+        self,
+        *,
+        user_message: str,
+        thread_id: str,
+        planning_context: dict[str, Any],
+        tools: list[object],
+    ) -> dict[str, Any]:
+        state = await self.ingest_context(
+            user_message=user_message,
+            thread_id=thread_id,
+            planning_context=planning_context,
+            tools=tools,
+        )
+        state = await self.plan_sales_query(state)
+        early = await self.check_plan_result(state)
+        if early is not None:
+            return early
+        state = await self.select_execution_target(state)
+        state = await self.normalize_query_scope(state)
+        state = await self.normalize_summary_scope(state)
+        state = await self.build_query_spec(state)
+        state = await self.execute_plan(state)
+        state = await self.aggregate_result(state)
+        state = await self.build_response_message(state)
+        return await self.finalize_response(state)
+
+    async def ingest_context(
+        self,
+        *,
+        user_message: str,
+        thread_id: str,
+        planning_context: dict[str, Any],
+        tools: list[object],
+    ) -> SalesGraphState:
+        with trace_step(
+            name="sales-ingest-context",
+            input_data={"message": user_message},
+            metadata={
+                "component": "sales-graph",
+                "thread_id": thread_id,
+                "tool_count": len(tools),
+                "available_column_count": len(planning_context.get("available_columns", [])),
+            },
+            tags=["sales", "graph"],
+        ) as trace:
+            state = SalesGraphState(
+                user_message=user_message,
+                thread_id=thread_id,
+                planning_context=planning_context,
+                tools=tools,
+            )
+            trace.update(
+                output={
+                    "success": True,
+                    "tool_count": len(tools),
+                    "available_column_count": len(
+                        planning_context.get("available_columns", [])
+                    ),
+                }
+            )
+            return state
+
+    async def plan_sales_query(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-plan",
+            input_data={"message": state.user_message},
+            metadata={
+                "component": "sales-planner",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "planner"],
+        ) as trace:
+            decision = await self.tool_router.route(
+                state.user_message,
+                state.planning_context,
+            )
+            trace.update(
+                output={
+                    "status": decision.status.value,
+                    "tool_name": decision.tool_name.value if decision.tool_name else None,
+                    "intent": decision.intent.value if decision.intent else None,
+                    "response_mode": decision.response_mode.value if decision.response_mode else None,
+                    "reason": decision.reason,
+                    "confidence": decision.confidence,
+                    "arguments": decision.arguments,
+                }
+            )
+            print(
+                "[Sales Tool Router]",
+                decision.tool_name.value if decision.tool_name else None,
+                decision.confidence,
+                decision.reason,
+            )
+        state.decision = decision
+        return state
+
+    async def check_plan_result(self, state: SalesGraphState) -> dict[str, Any] | None:
+        decision = state.decision
+        with trace_step(
+            name="sales-check-plan",
+            metadata={
+                "component": "sales-graph-branch",
+                "thread_id": state.thread_id,
+                "status": decision.status.value if decision else None,
+                "reason": decision.reason if decision else None,
+            },
+            tags=["sales", "graph"],
+        ):
+            if decision is not None and decision.status == SalesPlanStatus.NEEDS_CLARIFICATION:
+                return self._clarification_response(state.user_message, decision)
+
+            if decision is not None and decision.status == SalesPlanStatus.UNSUPPORTED:
+                return {
+                    "success": False,
+                    "payload": {
+                        "type": "text",
+                        "title": "현재 처리하기 어려운 요청",
+                        "message": decision.reason,
+                        "data": {},
+                    },
+                    "error": "unsupported_sales_request",
+                }
+        return None
+
+    async def select_execution_target(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        selected_tools = self._select_tools(state.tools, decision)
+        execution_mode = self._execution_mode_for(decision, selected_tools)
+        with trace_step(
+            name="sales-select-execution",
+            metadata={
+                "component": "sales-graph-selection",
+                "thread_id": state.thread_id,
+                "selected_tool_names": [getattr(tool, "name", None) for tool in selected_tools],
+                "execution_mode": execution_mode,
+                "selection_reason": decision.reason if decision else None,
+            },
+            tags=["sales", "graph"],
+        ):
+            state.selected_tools = selected_tools
+            state.execution_mode = execution_mode
+        return state
+
+    async def normalize_query_scope(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        arguments = dict(decision.arguments or {}) if decision else {}
+        if decision is None or decision.tool_name != SalesToolName.QUERY:
+            return state
+
+        normalized_arguments = self._normalize_query_arguments(arguments)
+        with trace_step(
+            name="sales-normalize-query-scope",
+            metadata={
+                "component": "sales-query-scope",
+                "thread_id": state.thread_id,
+                "tool_name": decision.tool_name.value,
+                "normalized_keys": sorted(normalized_arguments.keys()),
+            },
+            tags=["sales", "graph", "query-scope"],
+        ) as trace:
+            decision.arguments = normalized_arguments
+            state.decision = decision
+            trace.update(output={"arguments": normalized_arguments})
+        return state
+
+    async def normalize_summary_scope(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        arguments = dict(decision.arguments or {}) if decision else {}
+        if (
+            decision is not None
+            and decision.tool_name == SalesToolName.SUMMARY
+        ):
+            allowed_keys = {
+                "sales_stage",
+                "contract_status",
+                "collection_status",
+                "inspection_status",
+                "owner_name",
+                "department",
+                "priority",
+                "date_field",
+                "date_from",
+                "date_to",
+                "period",
+                "within_days",
+                "business_amount_min",
+                "business_amount_max",
+            }
+            normalized_arguments = {
+                key: value
+                for key, value in arguments.items()
+                if key in allowed_keys and value not in (None, "", [])
+            }
+        else:
+            normalized_arguments = arguments
+
+        with trace_step(
+            name="sales-normalize-summary-scope",
+            metadata={
+                "component": "sales-summary-scope",
+                "thread_id": state.thread_id,
+                "tool_name": decision.tool_name.value if decision and decision.tool_name else None,
+                "normalized_keys": sorted(normalized_arguments.keys()),
+            },
+            tags=["sales", "graph", "summary-scope"],
+        ) as trace:
+            if decision is not None:
+                decision.arguments = normalized_arguments
+                state.decision = decision
+            trace.update(output={"arguments": normalized_arguments})
+        return state
+
+    async def build_query_spec(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        arguments = dict(decision.arguments or {}) if decision else {}
+        query_spec = {
+            "tool_name": decision.tool_name.value if decision and decision.tool_name else None,
+            "intent": decision.intent.value if decision and decision.intent else None,
+            "response_mode": (
+                decision.response_mode.value if decision and decision.response_mode else None
+            ),
+            "arguments": arguments,
+            "has_keyword": bool(arguments.get("keyword")),
+            "filter_keys": sorted(
+                key
+                for key, value in arguments.items()
+                if key != "keyword" and value not in (None, "", [])
+            ),
+        }
+        with trace_step(
+            name="sales-build-query-spec",
+            metadata={
+                "component": "sales-query-spec",
+                "thread_id": state.thread_id,
+                "query_mode": query_spec["response_mode"],
+                "tool_name": query_spec["tool_name"],
+                "has_keyword": query_spec["has_keyword"],
+                "filter_keys": query_spec["filter_keys"],
+            },
+            tags=["sales", "graph", "query-spec"],
+        ) as trace:
+            trace.update(output=query_spec)
+            state.query_spec = query_spec
+        return state
+
+    async def execute_plan(self, state: SalesGraphState) -> SalesGraphState:
+        if state.execution_mode == "direct_query_engine":
+            state.raw_result = await self.execute_query_engine(state)
+            return state
+
+        if state.execution_mode == "direct_summary_engine":
+            state.raw_result = await self.execute_summary_engine(state)
+            return state
+
+        if state.execution_mode == "direct_tool":
+            state.raw_result = await self._execute_direct_tool(state)
+            return state
+
+        state.raw_result = await self._execute_react_agent(state)
+        return state
+
+    async def execute_query_engine(self, state: SalesGraphState) -> dict[str, Any]:
+        tool = self._find_selected_tool(state, "query_sales_projects")
+        if tool is None:
+            return await self._execute_direct_tool(state)
+
+        with trace_step(
+            name="sales-execute-query",
+            input_data={"tool": "query_sales_projects"},
+            metadata={
+                "component": "sales-query-engine",
+                "thread_id": state.thread_id,
+                "tool_name": "query_sales_projects",
+                "selection_reason": state.decision.reason if state.decision else None,
+                "applied_filters": state.query_spec.get("filter_keys", []),
+                "keyword": (state.query_spec.get("arguments") or {}).get("keyword"),
+            },
+            tags=["sales", "query-engine"],
+        ) as trace:
+            result = self._coerce_tool_response(
+                await tool.ainvoke(state.query_spec.get("arguments") or {})
+            )
+            trace.update(
+                output={
+                    "payload_type": self._payload_type(result),
+                    "success": self._success_value(result),
+                }
+            )
+            return result
+
+    async def execute_summary_engine(self, state: SalesGraphState) -> dict[str, Any]:
+        tool = self._find_selected_tool(state, "get_sales_summary")
+        if tool is None:
+            return await self._execute_direct_tool(state)
+
+        with trace_step(
+            name="sales-execute-summary",
+            input_data={"tool": "get_sales_summary"},
+            metadata={
+                "component": "sales-summary-engine",
+                "thread_id": state.thread_id,
+                "tool_name": "get_sales_summary",
+                "selection_reason": state.decision.reason if state.decision else None,
+                "applied_filters": state.query_spec.get("filter_keys", []),
+            },
+            tags=["sales", "summary-engine"],
+        ) as trace:
+            result = self._coerce_tool_response(
+                await tool.ainvoke(state.query_spec.get("arguments") or {})
+            )
+            trace.update(
+                output={
+                    "payload_type": self._payload_type(result),
+                    "success": self._success_value(result),
+                }
+            )
+            return result
+
+    async def aggregate_result(self, state: SalesGraphState) -> SalesGraphState:
+        aggregated = state.raw_result
+        payload = aggregated.get("payload") if isinstance(aggregated, dict) else None
+        data = payload.get("data") if isinstance(payload, dict) else {}
+        output_count = None
+        if isinstance(data, dict):
+            output_count = data.get("count") or data.get("total_projects") or data.get("project_count")
+        with trace_step(
+            name="sales-aggregate-result",
+            metadata={
+                "component": "sales-aggregate",
+                "thread_id": state.thread_id,
+                "aggregation_type": state.query_spec.get("response_mode"),
+                "output_count": output_count,
+            },
+            tags=["sales", "aggregate"],
+        ):
+            state.aggregated_result = aggregated
+        return state
+
+    async def build_response_message(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        response_message = self._response_message_for(state)
+        with trace_step(
+            name="sales-build-response-message",
+            metadata={
+                "component": "sales-response-builder",
+                "thread_id": state.thread_id,
+                "payload_type": self._payload_type(state.aggregated_result),
+                "response_mode": decision.response_mode.value if decision and decision.response_mode else None,
+                "highlight_fields": state.query_spec.get("filter_keys", []),
+            },
+            tags=["sales", "response-builder"],
+        ) as trace:
+            trace.update(output={"response_message": response_message})
+            state.response_message = response_message
+        return state
+
+    async def finalize_response(self, state: SalesGraphState) -> dict[str, Any]:
+        final = self._inject_response_message(
+            state.aggregated_result or self._fallback_text_response(),
+            state.response_message,
+        )
+        final = self._add_response_lead(final, state.decision)
+        payload = final.get("payload") if isinstance(final, dict) else None
+        with trace_step(
+            name="sales-finalize-response",
+            metadata={
+                "component": "sales-graph-finalize",
+                "thread_id": state.thread_id,
+                "payload_type": payload.get("type") if isinstance(payload, dict) else None,
+                "has_message": bool(payload.get("message")) if isinstance(payload, dict) else False,
+                "has_error": bool(final.get("error")) if isinstance(final, dict) else False,
+            },
+            tags=["sales", "graph"],
+        ):
+            state.final_response = final
+        return final
+
+    @staticmethod
+    def _execution_mode_for(
+        decision: SalesExecutionPlan | None,
+        selected_tools: list[object],
+    ) -> str:
+        if decision is None or decision.status != SalesPlanStatus.READY:
+            return "react_agent_fallback"
+        if len(selected_tools) != 1:
+            return "react_agent_fallback"
+        if decision.tool_name == SalesToolName.QUERY:
+            return "direct_query_engine"
+        if decision.tool_name == SalesToolName.SUMMARY:
+            return "direct_summary_engine"
+        if decision.tool_name != SalesToolName.AUTO:
+            return "direct_tool"
+        return "react_agent_fallback"
+
+    @staticmethod
+    def _normalize_query_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+        allowed_keys = {
+            "keyword",
+            "sales_stage",
+            "contract_status",
+            "collection_status",
+            "inspection_status",
+            "owner_name",
+            "department",
+            "priority",
+            "date_field",
+            "date_from",
+            "date_to",
+            "period",
+            "within_days",
+            "business_amount_min",
+            "business_amount_max",
+            "top",
+        }
+        legacy_date_map = {
+            "bid_due": "bid_due_date",
+            "proposal_due": "proposal_due_date",
+            "contract_due": "contract_due_date",
+            "project_end": "project_end_date",
+            "advance_due": "advance_due_date",
+            "interim_due": "interim_due_date",
+            "balance_due": "balance_due_date",
+        }
+
+        normalized = dict(arguments)
+
+        date_field_aliases = {
+            "bid_deadline": "bid_due_date",
+            "bid_due": "bid_due_date",
+            "proposal_deadline": "proposal_due_date",
+            "proposal_due": "proposal_due_date",
+            "contract_deadline": "contract_due_date",
+            "contract_due": "contract_due_date",
+            "project_end": "project_end_date",
+            "advance_due": "advance_due_date",
+            "interim_due": "interim_due_date",
+            "balance_due": "balance_due_date",
+        }
+        if normalized.get("date_field"):
+            raw_date_field = str(normalized["date_field"]).strip()
+            normalized["date_field"] = date_field_aliases.get(
+                raw_date_field,
+                raw_date_field,
+            )
+
+        if "deadline_type" in normalized and "date_field" not in normalized:
+            deadline_map = {
+                "bid": "bid_due_date",
+                "proposal": "proposal_due_date",
+                "contract": "contract_due_date",
+                "project_end": "project_end_date",
+            }
+            mapped = deadline_map.get(str(normalized.get("deadline_type")).strip())
+            if mapped:
+                normalized["date_field"] = mapped
+
+        for legacy_prefix, date_field in legacy_date_map.items():
+            if normalized.get(f"{legacy_prefix}_from") or normalized.get(f"{legacy_prefix}_to") or normalized.get(f"{legacy_prefix}_period") or normalized.get(f"{legacy_prefix}_within_days") is not None:
+                normalized["date_field"] = normalized.get("date_field") or date_field
+                if normalized.get(f"{legacy_prefix}_from"):
+                    normalized["date_from"] = normalized.get(f"{legacy_prefix}_from")
+                if normalized.get(f"{legacy_prefix}_to"):
+                    normalized["date_to"] = normalized.get(f"{legacy_prefix}_to")
+                if normalized.get(f"{legacy_prefix}_period"):
+                    normalized["period"] = normalized.get(f"{legacy_prefix}_period")
+                if normalized.get(f"{legacy_prefix}_within_days") is not None:
+                    normalized["within_days"] = normalized.get(f"{legacy_prefix}_within_days")
+
+        return {
+            key: value
+            for key, value in normalized.items()
+            if key in allowed_keys and value not in (None, "", [])
+        }
+
+    def _find_selected_tool(self, state: SalesGraphState, tool_name: str) -> object | None:
+        return next(
+            (tool for tool in state.selected_tools if getattr(tool, "name", None) == tool_name),
+            None,
+        )
+
+    async def _execute_direct_tool(self, state: SalesGraphState) -> dict[str, Any]:
+        tool = state.selected_tools[0]
+        with trace_step(
+            name="sales-execute-tool",
+            input_data={"tool": getattr(tool, "name", None)},
+            metadata={
+                "component": "sales-agent-direct-tool",
+                "thread_id": state.thread_id,
+                "tool_name": getattr(tool, "name", None),
+                "reason": state.decision.reason if state.decision else None,
+            },
+            tags=["sales", "tool-execution"],
+        ) as trace:
+            structured = self._coerce_tool_response(
+                await tool.ainvoke((state.decision.arguments or {}) if state.decision else {})
+            )
+            trace.update(
+                output={
+                    "payload_type": self._payload_type(structured),
+                    "success": self._success_value(structured),
+                }
+            )
+            return structured
+
+    async def _execute_react_agent(self, state: SalesGraphState) -> dict[str, Any]:
+        agent = create_react_agent(
+            model=self.llm,
+            tools=state.selected_tools,
+            checkpointer=self.checkpointer,
+            prompt=self.prompt,
+        )
+        config = get_langchain_config(
+            tags=[f"{self.domain_name}-agent"],
+            metadata={
+                "component": f"{self.domain_name}-agent",
+                "thread_id": state.thread_id,
+            },
+        )
+        config["configurable"] = {"thread_id": state.thread_id}
+        with trace_step(
+            name="sales-react-agent",
+            input_data={"message": state.user_message},
+            metadata={
+                "component": "sales-react-agent",
+                "thread_id": state.thread_id,
+                "tool_names": [getattr(tool, "name", None) for tool in state.selected_tools],
+            },
+            tags=["sales", "react-agent"],
+        ) as trace:
+            result = await agent.ainvoke(
+                {"messages": [("user", state.user_message)]},
+                config=config,
+            )
+            structured = self._extract_structured_payload(result["messages"])
+            if structured:
+                trace.update(
+                    output={
+                        "payload_type": self._payload_type(structured),
+                        "success": self._success_value(structured),
+                    }
+                )
+                return structured
+
+            last_message = result["messages"][-1]
+            fallback = {
+                "success": True,
+                "payload": {
+                    "type": "text",
+                    "title": None,
+                    "message": last_message.content or "처리되었습니다.",
+                    "data": {},
+                },
+                "error": None,
+            }
+            trace.update(output={"payload_type": "text", "success": True})
+            return fallback
+
+    @staticmethod
+    def _clarification_response(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> dict[str, Any]:
+        return {
+            "success": True,
+            "payload": {
+                "type": "clarification_required",
+                "title": "추가 정보가 필요합니다",
+                "message": decision.clarification_question,
+                "data": {
+                    "pending_clarification": {
+                        "original_message": user_message,
+                        "target_tool": decision.tool_name.value,
+                        "base_arguments": decision.arguments,
+                        "question": decision.clarification_question,
+                        "options": [
+                            option.model_dump()
+                            for option in decision.clarification_options
+                        ],
+                        "allow_free_text": decision.allow_free_text,
+                    },
+                    "missing_information": decision.missing_information,
+                    "confidence": decision.confidence,
+                },
+            },
+            "error": None,
+        }
+
+    @staticmethod
+    def _select_tools(
+        tools: list[object],
+        decision: SalesExecutionPlan | None,
+    ) -> list[object]:
+        if decision is None or decision.tool_name == SalesToolName.AUTO:
+            return tools
+        selected = [
+            tool
+            for tool in tools
+            if getattr(tool, "name", None) == decision.tool_name.value
+        ]
+        return selected or tools
+
+    @staticmethod
+    def _extract_structured_payload(messages: list[Any]) -> dict[str, Any] | None:
+        for message in reversed(messages):
+            if not isinstance(message, ToolMessage) or not message.content:
+                continue
+            try:
+                payload = json.loads(message.content)
+            except Exception:
+                continue
+            if isinstance(payload, dict) and "payload" in payload:
+                return payload
+        return None
+
+    @staticmethod
+    def _inject_response_message(
+        structured: dict[str, Any],
+        response_message: str | None,
+    ) -> dict[str, Any]:
+        if not response_message:
+            return structured
+        payload = structured.get("payload")
+        if not isinstance(payload, dict):
+            return structured
+        existing = str(payload.get("message") or "").strip()
+        payload["message"] = (
+            f"{response_message}\n\n{existing}" if existing else response_message
+        )
+        return structured
+
+    @staticmethod
+    def _add_response_lead(
+        structured: dict[str, Any],
+        decision: SalesExecutionPlan | None,
+    ) -> dict[str, Any]:
+        payload = structured.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") == "clarification_required":
+            return structured
+        if payload.get("message"):
+            return structured
+        lead = decision.response_lead if decision is not None else None
+        if not lead:
+            title = payload.get("title") or "요청하신 영업 정보"
+            lead = f"{title} 결과는 다음과 같습니다."
+        payload["message"] = str(lead).strip()
+        return structured
+
+    def _response_message_for(self, state: SalesGraphState) -> str | None:
+        decision = state.decision
+        if decision is None:
+            return None
+
+        payload_type = self._payload_type(state.aggregated_result)
+        arguments = state.query_spec.get("arguments") or {}
+        keyword = arguments.get("keyword")
+        filter_keys = state.query_spec.get("filter_keys") or []
+
+        if decision.response_mode == SalesResponseMode.DETAIL:
+            return "요청하신 사업의 상세 내용을 정리했습니다."
+
+        if decision.response_mode == SalesResponseMode.RECOMMENDATION:
+            return "현재 영업 데이터 기준으로 확인이 필요한 추천 항목을 정리했습니다."
+
+        if decision.response_mode == SalesResponseMode.SUMMARY:
+            if filter_keys:
+                return "선택하신 조건을 기준으로 영업 현황을 요약했습니다."
+            return "전체 영업 현황을 기준으로 요약했습니다."
+
+        if payload_type == "sales_project_list":
+            if keyword and filter_keys:
+                return "검색어와 선택한 조건을 함께 반영한 사업 목록입니다."
+            if keyword:
+                return "검색어와 일치하는 사업 목록입니다."
+            if filter_keys:
+                return "선택하신 조건에 맞는 사업 목록입니다."
+            return "요청하신 사업 목록입니다."
+
+        return None
+
+    @staticmethod
+    def _coerce_tool_response(raw: Any) -> dict[str, Any]:
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+        raise TypeError(f"Unexpected tool response: {type(raw).__name__}")
+
+    @staticmethod
+    def _payload_type(structured: dict[str, Any] | None) -> str | None:
+        if not isinstance(structured, dict):
+            return None
+        payload = structured.get("payload")
+        if not isinstance(payload, dict):
+            return None
+        return payload.get("type")
+
+    @staticmethod
+    def _success_value(structured: dict[str, Any] | None) -> bool | None:
+        if not isinstance(structured, dict):
+            return None
+        return structured.get("success")
+
+    @staticmethod
+    def _fallback_text_response() -> dict[str, Any]:
+        return {
+            "success": True,
+            "payload": {
+                "type": "text",
+                "title": None,
+                "message": "처리되었습니다.",
+                "data": {},
+            },
+            "error": None,
+        }

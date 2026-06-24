@@ -1,13 +1,20 @@
 import ResultCard from "../../components/common/ResultCard";
 import "./ClarificationRenderer.css";
 
+const LABELS = {
+  badge: "\uCD94\uAC00 \uC9C8\uBB38",
+  title: "\uCD94\uAC00 \uC815\uBCF4\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4.",
+  hint:
+    "\uC120\uD0DD\uC9C0 \uC678\uC5D0 \uC6D0\uD558\uB294 \uB0B4\uC6A9\uC744 \uC9C1\uC811 \uC785\uB825\uD574\uB3C4 \uB429\uB2C8\uB2E4.",
+};
+
 export default function ClarificationRenderer({ payload, onSelect }) {
   const options = payload?.data?.options ?? [];
 
   return (
     <ResultCard
-      badge="추가 질문"
-      title={payload?.title || "추가 정보가 필요합니다"}
+      badge={LABELS.badge}
+      title={payload?.title || LABELS.title}
       message={payload?.message}
     >
       <div className="clarificationOptions">
@@ -24,9 +31,7 @@ export default function ClarificationRenderer({ payload, onSelect }) {
         ))}
       </div>
       {payload?.data?.allow_free_text && (
-        <div className="clarificationHint">
-          선택지 대신 원하는 내용을 직접 입력해도 됩니다.
-        </div>
+        <div className="clarificationHint">{LABELS.hint}</div>
       )}
     </ResultCard>
   );

@@ -129,6 +129,37 @@ class ToolCallingDomainAgent:
             print(f"[{self.domain_name.title()} Pending Action Error]", error)
             return self._error_response(error)
 
+    async def execute_clarified_request(
+        self,
+        user_id: str,
+        access_token: str,
+        target_tool: str,
+        arguments: dict[str, Any],
+    ) -> dict:
+        tool = next(
+            (
+                candidate
+                for candidate in self.get_agent_tools(user_id, access_token)
+                if getattr(candidate, "name", None) == target_tool
+            ),
+            None,
+        )
+        if tool is None:
+            return self._error_response(
+                ValueError(f"Unsupported clarification target tool: {target_tool}")
+            )
+
+        try:
+            raw_response = await tool.ainvoke(arguments)
+            if isinstance(raw_response, str):
+                return json.loads(raw_response)
+            if isinstance(raw_response, dict):
+                return raw_response
+            raise TypeError(f"Unexpected tool response: {type(raw_response).__name__}")
+        except Exception as error:
+            print(f"[{self.domain_name.title()} Clarified Tool Error]", error)
+            return self._error_response(error)
+
     def _error_response(self, error: Exception) -> dict:
         return {
             "success": False,

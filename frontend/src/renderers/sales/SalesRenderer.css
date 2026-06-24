@@ -76,6 +76,60 @@
   margin-top: 10px;
 }
 
+.collectionSchedule {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.collectionRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+.collectionRow > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.collectionRow span,
+.collectionRow small {
+  color: #6b7280;
+}
+
+.collectionRowHighlight {
+  background: #fff4ce;
+  box-shadow: inset 3px 0 #f59e0b;
+}
+
+.collectionAmount {
+  font-weight: 700;
+}
+
+.salesRankingRow {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.salesRank {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #eeedff;
+  color: #464775;
+  font-weight: 700;
+}
+
 .salesOwnerMetrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -119,6 +173,10 @@
   .salesMetricsCompact,
   .salesProjectGrid,
   .salesOwnerMetrics {
+    grid-template-columns: 1fr;
+  }
+
+  .collectionRow {
     grid-template-columns: 1fr;
   }
 }

@@ -1,0 +1,152 @@
+from app.sales.sales_service import SalesService
+
+
+def test_query_sales_projects_combines_keyword_and_structured_filters():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "SALES-1",
+            "project_name": "AI 보안 대시보드",
+            "customer_name": "미래시스템",
+            "owner_name": "박대리",
+            "department": "영업1팀",
+            "project_type": "구축",
+            "memo": "핵심 AI 사업",
+            "sales_stage": "수행중",
+            "contract_status": "진행중",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "priority": "높음",
+            "contract_due_date": "2026-06-27",
+            "business_amount": 97000000,
+        },
+        {
+            "project_id": "SALES-2",
+            "project_name": "AI 데이터 플랫폼",
+            "customer_name": "코어테크",
+            "owner_name": "정매니저",
+            "department": "영업2팀",
+            "project_type": "PoC",
+            "memo": "AI 키워드는 있지만 담당자 다름",
+            "sales_stage": "협상",
+            "contract_status": "예정",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "priority": "보통",
+            "contract_due_date": "2026-06-30",
+            "business_amount": 13000000,
+        },
+    ]
+
+    result = service.query_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        keyword="AI",
+        owner_name="박대리",
+        contract_status="진행중",
+        top=20,
+    )
+
+    assert result["count"] == 1
+    assert result["projects"][0]["project_id"] == "SALES-1"
+    assert result["filters"]["owner_name"] == "박대리"
+    assert result["filters"]["contract_status"] == "진행중"
+    assert result["keyword"] == "AI"
+
+
+def test_filter_sales_projects_still_applies_and_logic():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "A",
+            "project_name": "프로젝트 A",
+            "sales_stage": "수행중",
+            "contract_status": "진행중",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "owner_name": "박대리",
+            "department": "영업1팀",
+            "priority": "높음",
+            "contract_due_date": "2026-06-27",
+            "business_amount": 100,
+        },
+        {
+            "project_id": "B",
+            "project_name": "프로젝트 B",
+            "sales_stage": "수행중",
+            "contract_status": "예정",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "owner_name": "박대리",
+            "department": "영업1팀",
+            "priority": "높음",
+            "contract_due_date": "2026-06-27",
+            "business_amount": 100,
+        },
+    ]
+
+    result = service.filter_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        sales_stage="수행중",
+        contract_status="진행중",
+        owner_name="박대리",
+        top=20,
+    )
+
+    assert result["count"] == 1
+    assert result["projects"][0]["project_id"] == "A"
+
+
+def test_get_sales_summary_supports_date_and_amount_filters():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "A",
+            "project_name": "프로젝트 A",
+            "sales_stage": "수행중",
+            "contract_status": "진행중",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "owner_name": "박대리",
+            "department": "영업1팀",
+            "priority": "높음",
+            "contract_due_date": "2026-06-27",
+            "business_amount": 100000000,
+            "uncollected_amount": 50000000,
+        },
+        {
+            "project_id": "B",
+            "project_name": "프로젝트 B",
+            "sales_stage": "수행중",
+            "contract_status": "진행중",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "owner_name": "박대리",
+            "department": "영업1팀",
+            "priority": "높음",
+            "contract_due_date": "2026-08-01",
+            "business_amount": 30000000,
+            "uncollected_amount": 10000000,
+        },
+    ]
+
+    result = service.get_sales_summary(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        date_field="contract_due_date",
+        date_from="2026-06-01",
+        date_to="2026-06-30",
+        business_amount_min=50000000,
+        top=20,
+    )
+
+    assert result["total_projects"] == 1
+    assert result["total_business_amount"] == 100000000
+    assert result["filters"]["date_field"] == "contract_due_date"
+    assert result["filters"]["date_from"] == "2026-06-01"
+    assert result["filters"]["date_to"] == "2026-06-30"
+    assert result["filters"]["business_amount_min"] == 50000000

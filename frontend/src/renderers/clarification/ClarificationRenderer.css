@@ -1,30 +1,47 @@
 .clarificationOptions {
   display: grid;
-  gap: 8px;
+  gap: 10px;
 }
 
 .clarificationOption {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   width: 100%;
-  padding: 11px 13px;
-  border: 1px solid #c7c7e8;
-  border-radius: 10px;
-  background: #f7f7ff;
+  padding: 13px 14px;
+  border: 1px solid #d8e0ea;
+  border-radius: 16px;
+  background: #fbfdff;
   color: #242424;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    background 0.15s ease;
 }
 
 .clarificationOption:hover {
-  border-color: #6264a7;
-  background: #efefff;
+  border-color: #14b8a6;
+  background: #f3fbfa;
+  box-shadow: 0 8px 18px rgba(148, 163, 184, 0.12);
+  transform: translateY(-1px);
+}
+
+.clarificationOption span {
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .clarificationOption small,
 .clarificationHint {
   color: #6b7280;
   font-size: 12px;
+  line-height: 1.5;
+}
+
+.clarificationHint {
+  padding: 2px 2px 0;
 }

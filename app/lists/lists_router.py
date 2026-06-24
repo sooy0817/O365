@@ -74,6 +74,25 @@ def get_site_list_columns(
     )
 
 
+@router.get("/sites/lists")
+def get_site_lists(
+    hostname: str,
+    site_path: str,
+    link_code: str,
+):
+    access_token, error = acquire_access_token(link_code=link_code)
+
+    if error:
+        return error
+
+    service = ListsService(access_token)
+
+    return service.get_site_lists_by_path(
+        hostname=hostname,
+        site_path=site_path,
+    )
+
+
 @router.get("/sites/items")
 def get_site_list_items(
     hostname: str,

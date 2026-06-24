@@ -283,11 +283,24 @@ class O365Orchestrator:
                     if agent is None:
                         response = self._unsupported_domain_response(claimed.domain)
                     else:
-                        response = await agent.run(
+                        response = await agent.execute_clarified_request(
                             user_id=user_id,
-                            user_message=clarified_message,
                             access_token=access_token,
-                            thread_id=conversation_key,
+                            target_tool=claimed.target_tool,
+                            arguments=arguments,
+                        )
+                        if not response.get("success"):
+                            response = await agent.run(
+                                user_id=user_id,
+                                user_message=clarified_message,
+                                access_token=access_token,
+                                thread_id=conversation_key,
+                            )
+                        response = self._annotate_clarified_response(
+                            response=response,
+                            original_message=claimed.original_message,
+                            selected_label=selected.label if selected else user_message,
+                            target_tool=claimed.target_tool,
                         )
                         response = self._capture_pending_action(
                             conversation_key=conversation_key,
@@ -327,6 +340,7 @@ class O365Orchestrator:
                     "route_domain": decision.domain.value,
                     "route_source": decision.source.value,
                     "route_confidence": decision.confidence,
+                    "route_reason": decision.reason,
                     "fallback": decision.domain not in self.domain_agents,
                 }
             )
@@ -497,6 +511,46 @@ class O365Orchestrator:
 
         self.pending_clarifications.put(conversation_key, pending)
         return self._pending_clarification_response(pending)
+
+    @staticmethod
+    def _annotate_clarified_response(
+        response: dict,
+        original_message: str,
+        selected_label: str,
+        target_tool: str,
+    ) -> dict:
+        if not isinstance(response, dict):
+            return response
+
+        payload = response.get("payload")
+        if not isinstance(payload, dict):
+            return response
+
+        selected_text = str(selected_label or "").strip()
+        original_text = str(original_message or "").strip()
+        if not selected_text:
+            return response
+
+        annotated = copy.deepcopy(response)
+        payload = annotated.get("payload") or {}
+        existing_message = str(payload.get("message") or "").strip()
+
+        if target_tool == "get_sales_summary":
+            payload["title"] = f"{selected_text} 기준 영업 현황 요약"
+            prefix = (
+                f"'{original_text}' 요청에서 '{selected_text}' 기준을 선택해 조회한 결과입니다. "
+                "아래 수치는 해당 기준으로 집계된 영업 현황입니다."
+            )
+        else:
+            prefix = (
+                f"'{original_text}' 요청에서 '{selected_text}' 기준을 반영한 결과입니다."
+            )
+
+        payload["message"] = (
+            f"{prefix}\n\n{existing_message}" if existing_message else prefix
+        )
+        annotated["payload"] = payload
+        return annotated
 
     @staticmethod
     def _conversation_key(channel: Channel, conversation_id: str) -> str:

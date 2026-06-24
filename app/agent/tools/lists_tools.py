@@ -37,6 +37,20 @@ def create_lists_tools(access_token: str) -> dict[str, object]:
         )
 
     @tool
+    def get_site_lists_by_path(hostname: str, site_path: str):
+        """
+        특정 SharePoint site_path에 있는 Microsoft Lists 목록들을 조회한다.
+        예: hostname='iam1004-my.sharepoint.com', site_path='/personal/user_name'
+        """
+        result = lists_service.get_site_lists_by_path(hostname=hostname, site_path=site_path)
+
+        return build_tool_response(
+            type_="site_lists",
+            title="사이트 목록",
+            data=result,
+        )
+
+    @tool
     def get_list_items(team_name: str, list_name: str, top: int = 20):
         """
         특정 Teams 팀의 Microsoft Lists 목록 항목들을 조회한다.
@@ -57,6 +71,7 @@ def create_lists_tools(access_token: str) -> dict[str, object]:
     return {
         "get_joined_teams": get_joined_teams,
         "get_team_lists": get_team_lists,
+        "get_site_lists_by_path": get_site_lists_by_path,
         "get_list_items": get_list_items,
     }
 
@@ -66,5 +81,6 @@ def get_lists_tools(access_token: str) -> list[object]:
     return [
         tools["get_joined_teams"],
         tools["get_team_lists"],
+        tools["get_site_lists_by_path"],
         tools["get_list_items"],
     ]

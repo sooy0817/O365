@@ -4,6 +4,14 @@ from zoneinfo import ZoneInfo
 
 from app.lists.lists_service import ListsService
 from app.sales.sales_normalizer import normalize_sales_items
+from app.sales.sales_schema import SALES_REQUIRED_COLUMNS
+
+
+INSTALLMENTS = (
+    ("advance", "선금"),
+    ("interim", "중도금"),
+    ("balance", "잔금"),
+)
 
 
 class SalesService:
@@ -13,6 +21,83 @@ class SalesService:
     @staticmethod
     def _today() -> date:
         return datetime.now(ZoneInfo("Asia/Seoul")).date()
+
+    @staticmethod
+    def _to_number(value) -> float:
+        if value in (None, ""):
+            return 0.0
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _parse_date(value) -> date | None:
+        if not value:
+            return None
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        try:
+            return date.fromisoformat(str(value)[:10])
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _text(value) -> str:
+        return str(value).strip().casefold() if value is not None else ""
+
+    @staticmethod
+    def _month_range(base: date, offset: int = 0) -> tuple[date, date]:
+        month_index = base.year * 12 + base.month - 1 + offset
+        year, month_zero = divmod(month_index, 12)
+        start = date(year, month_zero + 1, 1)
+        if start.month == 12:
+            next_month = date(start.year + 1, 1, 1)
+        else:
+            next_month = date(start.year, start.month + 1, 1)
+        return start, next_month - timedelta(days=1)
+
+    def _resolve_range(
+        self,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        within_days: int | None = None,
+    ) -> tuple[date | None, date | None]:
+        today = self._today()
+        if date_from or date_to:
+            start = self._parse_date(date_from)
+            end = self._parse_date(date_to)
+        elif within_days is not None:
+            if within_days < 0:
+                raise ValueError("within_days must be 0 or greater.")
+            start, end = today, today + timedelta(days=within_days)
+        elif period == "today":
+            start = end = today
+        elif period == "tomorrow":
+            start = end = today + timedelta(days=1)
+        elif period == "this_week":
+            start = today - timedelta(days=today.weekday())
+            end = start + timedelta(days=6)
+        elif period == "next_week":
+            start = today - timedelta(days=today.weekday()) + timedelta(days=7)
+            end = start + timedelta(days=6)
+        elif period == "next_month":
+            start, end = self._month_range(today, 1)
+        else:
+            start, end = self._month_range(today)
+        if start and end and start > end:
+            raise ValueError("date_from cannot be later than date_to.")
+        return start, end
+
+    @classmethod
+    def _in_range(cls, value, start: date | None, end: date | None) -> bool:
+        parsed = cls._parse_date(value)
+        if parsed is None:
+            return False
+        return (start is None or parsed >= start) and (end is None or parsed <= end)
 
     def get_sales_items(
         self,
@@ -27,17 +112,20 @@ class SalesService:
             list_name=list_name,
             top=top,
         )
-
         columns_result = self.lists_service.get_list_columns_by_site_path(
             hostname=hostname,
             site_path=site_path,
             list_name=list_name,
         )
-
-        return normalize_sales_items(
-            raw_items=raw_result["items"],
-            columns=columns_result["columns"],
-        )
+        display_names = {
+            column.get("display_name") for column in columns_result["columns"]
+        }
+        missing_columns = sorted(SALES_REQUIRED_COLUMNS - display_names)
+        if missing_columns:
+            raise ValueError(
+                "Required sales columns are missing: " + ", ".join(missing_columns)
+            )
+        return normalize_sales_items(raw_result["items"], columns_result["columns"])
 
     def _projects(
         self,
@@ -46,132 +134,224 @@ class SalesService:
         list_name: str,
         top: int = 500,
     ) -> list[dict]:
-        return [item["sales_fields"] for item in self.get_sales_items(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            top=top,
-        )]
+        return [
+            self._enrich_project(item["sales_fields"])
+            for item in self.get_sales_items(hostname, site_path, list_name, top)
+        ]
 
-    @staticmethod
-    def _to_number(value):
-        if value is None or value == "":
-            return 0
+    def _enrich_project(self, project: dict) -> dict:
+        enriched = dict(project)
+        business_amount = self._to_number(project.get("business_amount"))
+        schedules = []
+        today = self._today()
+        for key, label in INSTALLMENTS:
+            rate = self._to_number(project.get(f"{key}_rate"))
+            due_date = project.get(f"{key}_due_date")
+            collected_date = project.get(f"{key}_collected_date")
+            amount = business_amount * rate / 100
+            parsed_due = self._parse_date(due_date)
+            if collected_date:
+                status = "수금완료"
+            elif parsed_due and parsed_due < today:
+                status = "연체"
+            elif due_date:
+                status = "수금예정"
+            else:
+                status = "미정"
+            schedules.append(
+                {
+                    "type": key,
+                    "label": label,
+                    "rate": rate,
+                    "amount": amount,
+                    "due_date": due_date,
+                    "collected_date": collected_date,
+                    "status": status,
+                }
+            )
+            enriched[f"{key}_amount"] = amount
+        enriched["collection_schedules"] = schedules
+        enriched["uncollected_amount"] = sum(
+            schedule["amount"]
+            for schedule in schedules
+            if schedule["rate"] > 0 and not schedule["collected_date"]
+        )
+        return enriched
 
-        try:
-            return float(value)
-        except Exception:
-            return 0
+    def _due_projects(
+        self,
+        projects: list[dict],
+        field_name: str,
+        date_from: str | None,
+        date_to: str | None,
+        period: str | None,
+        within_days: int | None,
+        excluded_values: set[str] | None = None,
+        excluded_field: str | None = None,
+    ) -> list[dict]:
+        start, end = self._resolve_range(date_from, date_to, period, within_days)
+        return [
+            project
+            for project in projects
+            if self._in_range(project.get(field_name), start, end)
+            and not (
+                excluded_field
+                and excluded_values
+                and project.get(excluded_field) in excluded_values
+            )
+        ]
 
-    @staticmethod
-    def _parse_date(value):
-        if not value:
-            return None
+    def _filter_projects_list(
+        self,
+        projects: list[dict],
+        sales_stage: str | None = None,
+        contract_status: str | None = None,
+        collection_status: str | None = None,
+        inspection_status: str | None = None,
+        owner_name: str | None = None,
+        department: str | None = None,
+        priority: str | None = None,
+        date_field: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        within_days: int | None = None,
+        business_amount_min: float | None = None,
+        business_amount_max: float | None = None,
+    ) -> tuple[list[dict], dict]:
+        allowed_date_fields = {
+            "bid_due_date",
+            "proposal_due_date",
+            "contract_due_date",
+            "contract_date",
+            "start_due_date",
+            "project_end_date",
+            "advance_due_date",
+            "interim_due_date",
+            "balance_due_date",
+        }
+        if date_field and date_field not in allowed_date_fields:
+            raise ValueError(f"Unsupported date field: {date_field}")
 
-        if isinstance(value, date):
-            return value
+        start, end = (None, None)
+        if date_field:
+            start, end = self._resolve_range(date_from, date_to, period, within_days)
 
-        try:
-            return datetime.fromisoformat(str(value)).date()
-        except Exception:
-            return None
+        filters = {
+            "sales_stage": sales_stage,
+            "contract_status": contract_status,
+            "collection_status": collection_status,
+            "inspection_status": inspection_status,
+            "owner_name": owner_name,
+            "department": department,
+            "priority": priority,
+        }
+        active_filters = {
+            key: value for key, value in filters.items() if value not in (None, "")
+        }
 
-    @classmethod
-    def _is_future_or_today(cls, value, today: date):
-        parsed = cls._parse_date(value)
-        return parsed is not None and parsed >= today
+        matched = []
+        for project in projects:
+            if any(
+                self._text(project.get(key)) != self._text(value)
+                for key, value in active_filters.items()
+            ):
+                continue
+            if date_field and not self._in_range(project.get(date_field), start, end):
+                continue
+            amount = self._to_number(project.get("business_amount"))
+            if business_amount_min is not None and amount < business_amount_min:
+                continue
+            if business_amount_max is not None and amount > business_amount_max:
+                continue
+            matched.append(project)
 
-    @classmethod
-    def _is_before_today(cls, value, today: date):
-        parsed = cls._parse_date(value)
-        return parsed is not None and parsed < today
-
-    @classmethod
-    def _days_until(cls, value, today: date):
-        parsed = cls._parse_date(value)
-        if parsed is None:
-            return None
-        return (parsed - today).days
-
-    @staticmethod
-    def _default_text(value: str | None) -> str:
-        return value if value else "미정"
+        return matched, {
+            **active_filters,
+            "date_field": date_field,
+            "date_from": start.isoformat() if start else None,
+            "date_to": end.isoformat() if end else None,
+            "business_amount_min": business_amount_min,
+            "business_amount_max": business_amount_max,
+        }
 
     def get_sales_summary(
         self,
         hostname: str,
         site_path: str,
         list_name: str,
+        sales_stage: str | None = None,
+        contract_status: str | None = None,
+        collection_status: str | None = None,
+        inspection_status: str | None = None,
+        owner_name: str | None = None,
+        department: str | None = None,
+        priority: str | None = None,
+        date_field: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        within_days: int | None = None,
+        business_amount_min: float | None = None,
+        business_amount_max: float | None = None,
+        top: int = 500,
+    ):
+        projects, filters = self._filter_projects_list(
+            self._projects(hostname, site_path, list_name, top),
+            sales_stage=sales_stage,
+            contract_status=contract_status,
+            collection_status=collection_status,
+            inspection_status=inspection_status,
+            owner_name=owner_name,
+            department=department,
+            priority=priority,
+            date_field=date_field,
+            date_from=date_from,
+            date_to=date_to,
+            period=period,
+            within_days=within_days,
+            business_amount_min=business_amount_min,
+            business_amount_max=business_amount_max,
+        )
+        stage_counts = Counter(project.get("sales_stage") or "미정" for project in projects)
+        stage_amounts = defaultdict(float)
+        for project in projects:
+            stage_amounts[project.get("sales_stage") or "미정"] += self._to_number(
+                project.get("business_amount")
+            )
+        return {
+            "total_projects": len(projects),
+            "total_business_amount": sum(
+                self._to_number(p.get("business_amount")) for p in projects
+            ),
+            "total_uncollected_amount": sum(
+                p["uncollected_amount"] for p in projects
+            ),
+            "stage_counts": dict(stage_counts),
+            "stage_amounts": dict(stage_amounts),
+            "contract_status_counts": dict(
+                Counter(p.get("contract_status") or "미정" for p in projects)
+            ),
+            "collection_status_counts": dict(
+                Counter(p.get("collection_status") or "미정" for p in projects)
+            ),
+            "inspection_status_counts": dict(
+                Counter(p.get("inspection_status") or "미정" for p in projects)
+            ),
+            "filters": filters,
+        }
+
+    def get_projects_by_stage(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        stage: str | None = None,
         top: int = 500,
     ):
         projects = self._projects(hostname, site_path, list_name, top)
-        today = self._today()
-
-        total_expected_amount = sum(
-            self._to_number(p.get("expected_amount")) for p in projects
-        )
-        total_purchase_amount = sum(
-            self._to_number(p.get("purchase_amount")) for p in projects
-        )
-        total_expected_profit = sum(
-            self._to_number(p.get("expected_profit")) for p in projects
-        )
-        total_unpaid_amount = sum(
-            self._to_number(p.get("unpaid_amount")) for p in projects
-        )
-
-        stage_counter = Counter(
-            self._default_text(p.get("sales_stage")) for p in projects
-        )
-        contract_status_counter = Counter(
-            self._default_text(p.get("contract_status")) for p in projects
-        )
-        payment_status_counter = Counter(
-            self._default_text(p.get("payment_status")) for p in projects
-        )
-
-        contract_due = [
-            project
-            for project in projects
-            if self._is_future_or_today(project.get("contract_due_date"), today)
-        ]
-        delivery_due = [
-            project
-            for project in projects
-            if self._is_future_or_today(project.get("delivery_due_date"), today)
-        ]
-        payment_due = [
-            project
-            for project in projects
-            if self._is_future_or_today(project.get("payment_due_date"), today)
-        ]
-        overdue_payment = [
-            project
-            for project in projects
-            if self._is_before_today(project.get("payment_due_date"), today)
-            and self._to_number(project.get("unpaid_amount")) > 0
-        ]
-
-        owner_amount = defaultdict(float)
-        for project in projects:
-            owner = self._default_text(project.get("owner_name"))
-            owner_amount[owner] += self._to_number(project.get("expected_amount"))
-
-        return {
-            "total_projects": len(projects),
-            "total_expected_amount": total_expected_amount,
-            "total_purchase_amount": total_purchase_amount,
-            "total_expected_profit": total_expected_profit,
-            "total_unpaid_amount": total_unpaid_amount,
-            "stage_counts": dict(stage_counter),
-            "contract_status_counts": dict(contract_status_counter),
-            "payment_status_counts": dict(payment_status_counter),
-            "contract_due_count": len(contract_due),
-            "delivery_due_count": len(delivery_due),
-            "payment_due_count": len(payment_due),
-            "overdue_payment_count": len(overdue_payment),
-            "owner_expected_amount": dict(owner_amount),
-        }
+        matched = projects if not stage else [p for p in projects if p.get("sales_stage") == stage]
+        return {"stage": stage, "count": len(matched), "projects": matched}
 
     def get_sales_pipeline_by_stage(
         self,
@@ -181,243 +361,259 @@ class SalesService:
         top: int = 500,
     ):
         projects = self._projects(hostname, site_path, list_name, top)
-        stage_counter = Counter(
-            self._default_text(project.get("sales_stage")) for project in projects
-        )
-        stage_amount = defaultdict(float)
-
+        grouped = defaultdict(lambda: {"count": 0, "business_amount": 0.0})
         for project in projects:
-            stage = self._default_text(project.get("sales_stage"))
-            stage_amount[stage] += self._to_number(project.get("expected_amount"))
-
+            stage = project.get("sales_stage") or "미정"
+            grouped[stage]["count"] += 1
+            grouped[stage]["business_amount"] += self._to_number(
+                project.get("business_amount")
+            )
         return {
             "total_projects": len(projects),
-            "stages": [
-                {
-                    "sales_stage": stage,
-                    "count": count,
-                    "expected_amount": stage_amount[stage],
-                }
-                for stage, count in stage_counter.most_common()
-            ],
+            "stages": [{"sales_stage": stage, **values} for stage, values in grouped.items()],
         }
 
-    def _get_period_range(self, period: str, today: date):
-        if period == "today":
-            return today, today
-
-        if period == "tomorrow":
-            tomorrow = today + timedelta(days=1)
-            return tomorrow, tomorrow
-
-        if period == "this_week":
-            start = today - timedelta(days=today.weekday())
-            end = start + timedelta(days=6)
-            return start, end
-
-        if period == "next_week":
-            start = today - timedelta(days=today.weekday()) + timedelta(days=7)
-            end = start + timedelta(days=6)
-            return start, end
-
-        if period == "this_month":
-            start = today.replace(day=1)
-            if today.month == 12:
-                end = today.replace(year=today.year + 1, month=1, day=1) - timedelta(days=1)
-            else:
-                end = today.replace(month=today.month + 1, day=1) - timedelta(days=1)
-            return start, end
-
-        if period == "next_month":
-            if today.month == 12:
-                start = today.replace(year=today.year + 1, month=1, day=1)
-            else:
-                start = today.replace(month=today.month + 1, day=1)
-            if start.month == 12:
-                end = start.replace(year=start.year + 1, month=1, day=1) - timedelta(days=1)
-            else:
-                end = start.replace(month=start.month + 1, day=1) - timedelta(days=1)
-            return start, end
-
-        return None, None
-
-    def _is_in_period(self, value, start_date: date | None, end_date: date | None):
-        if not start_date or not end_date:
-            return True
-
-        parsed = self._parse_date(value)
-        return parsed is not None and start_date <= parsed <= end_date
-
-    def get_projects_due_by_field(
+    def get_date_due_projects(
         self,
         hostname: str,
         site_path: str,
         list_name: str,
         field_name: str,
-        period: str = "this_month",
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = "this_month",
+        within_days: int | None = None,
         top: int = 500,
     ):
-        period_parameter = {
-            "contract_due_date": "contract_due_period",
-            "delivery_due_date": "delivery_due_period",
-            "payment_due_date": "payment_due_period",
-        }.get(field_name)
-        if period_parameter is None:
-            raise ValueError(f"지원하지 않는 예정일 필드입니다: {field_name}")
-        return self.filter_sales_projects(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            top=top,
-            **{period_parameter: period},
+        projects = self._projects(hostname, site_path, list_name, top)
+        excluded_field = None
+        excluded_values = None
+        if field_name == "contract_due_date":
+            excluded_field, excluded_values = "contract_status", {"완료", "취소"}
+        elif field_name == "project_end_date":
+            excluded_field, excluded_values = "sales_stage", {"완료", "실패"}
+        matched = self._due_projects(
+            projects,
+            field_name,
+            date_from,
+            date_to,
+            period,
+            within_days,
+            excluded_values,
+            excluded_field,
         )
+        return {"count": len(matched), "date_field": field_name, "projects": matched}
 
-    def get_projects_due_within_days(
+    def get_contract_amount_summary(
         self,
         hostname: str,
         site_path: str,
         list_name: str,
-        field_name: str,
-        days: int = 3,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = "this_month",
+        within_days: int | None = None,
         top: int = 500,
     ):
-        within_parameter = {
-            "contract_due_date": "contract_due_within_days",
-            "delivery_due_date": "delivery_due_within_days",
-            "payment_due_date": "payment_due_within_days",
-        }.get(field_name)
-        if within_parameter is None:
-            raise ValueError(f"지원하지 않는 예정일 필드입니다: {field_name}")
-        return self.filter_sales_projects(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            top=top,
-            **{within_parameter: days},
+        result = self.get_date_due_projects(
+            hostname,
+            site_path,
+            list_name,
+            "contract_due_date",
+            date_from,
+            date_to,
+            period,
+            within_days,
+            top,
         )
-
-    def get_contract_due_projects(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        period: str = "this_month",
-        top: int = 500,
-    ):
-        return self.get_projects_due_by_field(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            field_name="contract_due_date",
-            period=period,
-            top=top,
-        )
-
-    def get_contract_due_projects_within(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        days: int = 3,
-        top: int = 500,
-    ):
-        return self.get_projects_due_within_days(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            field_name="contract_due_date",
-            days=days,
-            top=top,
-        )
-
-    def get_delivery_due_projects(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        period: str = "this_month",
-        top: int = 500,
-    ):
-        return self.get_projects_due_by_field(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            field_name="delivery_due_date",
-            period=period,
-            top=top,
-        )
-
-    def get_delivery_due_projects_within(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        days: int = 3,
-        top: int = 500,
-    ):
-        return self.get_projects_due_within_days(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            field_name="delivery_due_date",
-            days=days,
-            top=top,
-        )
-
-    def get_payment_due_projects(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        period: str = "this_month",
-        top: int = 500,
-    ):
-        return self.get_projects_due_by_field(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            field_name="payment_due_date",
-            period=period,
-            top=top,
-        )
-
-    def get_payment_due_projects_within(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        days: int = 3,
-        top: int = 500,
-    ):
-        return self.get_projects_due_within_days(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            field_name="payment_due_date",
-            days=days,
-            top=top,
-        )
-
-    def get_overdue_payment_projects(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        top: int = 500,
-    ):
-        result = self.filter_sales_projects(
-            hostname=hostname,
-            site_path=site_path,
-            list_name=list_name,
-            payment_overdue=True,
-            unpaid_amount_min=1,
-            top=top,
-        )
-        result["total_unpaid_amount"] = sum(
-            self._to_number(project.get("unpaid_amount"))
+        result["total_business_amount"] = sum(
+            self._to_number(project.get("business_amount"))
             for project in result["projects"]
         )
         return result
+
+    def _collection_matches(
+        self,
+        projects: list[dict],
+        start: date | None,
+        end: date | None,
+        installment_type: str | None = None,
+    ) -> list[dict]:
+        matched_projects = []
+        for project in projects:
+            matched = [
+                schedule
+                for schedule in project["collection_schedules"]
+                if (not installment_type or schedule["type"] == installment_type)
+                and schedule["rate"] > 0
+                and not schedule["collected_date"]
+                and self._in_range(schedule["due_date"], start, end)
+            ]
+            if matched:
+                item = dict(project)
+                item["matched_installments"] = matched
+                matched_projects.append(item)
+        return matched_projects
+
+    @staticmethod
+    def _matched_amount(projects: list[dict]) -> float:
+        return sum(
+            schedule["amount"]
+            for project in projects
+            for schedule in project.get("matched_installments", [])
+        )
+
+    def get_collection_due_projects(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = "this_month",
+        within_days: int | None = None,
+        installment_type: str | None = None,
+        top: int = 500,
+    ):
+        projects = self._projects(hostname, site_path, list_name, top)
+        start, end = self._resolve_range(date_from, date_to, period, within_days)
+        matched = self._collection_matches(projects, start, end, installment_type)
+        return {
+            "count": len(matched),
+            "total_expected_collection_amount": self._matched_amount(matched),
+            "projects": matched,
+        }
+
+    def get_overdue_collection_projects(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        installment_type: str | None = None,
+        top: int = 500,
+    ):
+        projects = self._projects(hostname, site_path, list_name, top)
+        matched = self._collection_matches(
+            projects,
+            None,
+            self._today() - timedelta(days=1),
+            installment_type,
+        )
+        return {
+            "count": len(matched),
+            "total_overdue_amount": self._matched_amount(matched),
+            "projects": matched,
+        }
+
+    def get_unpaid_installment_projects(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        installment_type: str,
+        top: int = 500,
+    ):
+        return self.get_overdue_collection_projects(
+            hostname,
+            site_path,
+            list_name,
+            installment_type,
+            top,
+        )
+
+    def get_expected_revenue(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = "this_month",
+        top: int = 500,
+    ):
+        result = self.get_collection_due_projects(
+            hostname,
+            site_path,
+            list_name,
+            date_from,
+            date_to,
+            period,
+            None,
+            None,
+            top,
+        )
+        return {
+            "project_count": result["count"],
+            "expected_revenue": result["total_expected_collection_amount"],
+            "projects": result["projects"],
+        }
+
+    def get_revenue_by_manager(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        metric: str = "business_amount",
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        top: int = 500,
+    ):
+        projects = self._projects(hostname, site_path, list_name, top)
+        grouped = defaultdict(lambda: {"project_count": 0, "amount": 0.0})
+        if metric == "expected_collection":
+            start, end = self._resolve_range(
+                date_from,
+                date_to,
+                period or "this_month",
+                None,
+            )
+            projects = self._collection_matches(projects, start, end)
+        for project in projects:
+            owner = project.get("owner_name") or "미정"
+            grouped[owner]["project_count"] += 1
+            grouped[owner]["amount"] += (
+                sum(s["amount"] for s in project.get("matched_installments", []))
+                if metric == "expected_collection"
+                else self._to_number(project.get("business_amount"))
+            )
+        return {
+            "metric": metric,
+            "managers": [
+                {"owner_name": owner, **values}
+                for owner, values in sorted(
+                    grouped.items(),
+                    key=lambda item: item[1]["amount"],
+                    reverse=True,
+                )
+            ],
+        }
+
+    def get_revenue_by_department(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        top: int = 500,
+    ):
+        projects = self._projects(hostname, site_path, list_name, top)
+        grouped = defaultdict(lambda: {"project_count": 0, "amount": 0.0})
+        for project in projects:
+            department = project.get("department") or "미정"
+            grouped[department]["project_count"] += 1
+            grouped[department]["amount"] += self._to_number(
+                project.get("business_amount")
+            )
+        return {
+            "departments": [
+                {"department": department, **values}
+                for department, values in sorted(
+                    grouped.items(),
+                    key=lambda item: item[1]["amount"],
+                    reverse=True,
+                )
+            ]
+        }
 
     def get_owner_dashboard(
         self,
@@ -426,41 +622,13 @@ class SalesService:
         list_name: str,
         top: int = 500,
     ):
-        projects = self._projects(hostname, site_path, list_name, top)
-        dashboard = {}
-
-        for project in projects:
-            owner = self._default_text(project.get("owner_name"))
-            if owner not in dashboard:
-                dashboard[owner] = {
-                    "project_count": 0,
-                    "expected_amount": 0,
-                    "expected_profit": 0,
-                    "unpaid_amount": 0,
-                }
-
-            dashboard[owner]["project_count"] += 1
-            dashboard[owner]["expected_amount"] += self._to_number(
-                project.get("expected_amount")
-            )
-            dashboard[owner]["expected_profit"] += self._to_number(
-                project.get("expected_profit")
-            )
-            dashboard[owner]["unpaid_amount"] += self._to_number(
-                project.get("unpaid_amount")
-            )
-
-        return {
-            "total_owners": len(dashboard),
-            "owners": [
-                {"owner_name": owner, **metrics}
-                for owner, metrics in sorted(
-                    dashboard.items(),
-                    key=lambda item: item[1]["expected_amount"],
-                    reverse=True,
-                )
-            ],
-        }
+        result = self.get_revenue_by_manager(
+            hostname,
+            site_path,
+            list_name,
+            top=top,
+        )
+        return {"total_owners": len(result["managers"]), "owners": result["managers"]}
 
     def get_sales_project_detail(
         self,
@@ -471,72 +639,98 @@ class SalesService:
         top: int = 500,
     ):
         projects = self._projects(hostname, site_path, list_name, top)
-
-        for project in projects:
-            if str(project.get("project_id")) == str(project_id):
-                return {
-                    "found": True,
-                    "project": project,
-                }
-
-        return {
-            "found": False,
-            "project_id": project_id,
-        }
-
-    @staticmethod
-    def _normalize_filter_value(value) -> str:
-        if value is None:
-            return ""
-        return "".join(str(value).split()).casefold()
-
-    def _resolve_date_filter(
-        self,
-        field_name: str,
-        from_value: str | None,
-        to_value: str | None,
-        period: str | None,
-        within_days: int | None,
-        overdue: bool,
-        today: date,
-    ) -> tuple[date | None, date | None]:
-        has_explicit_range = bool(from_value or to_value)
-        mode_count = sum(
+        project = next(
             (
-                has_explicit_range,
-                bool(period),
-                within_days is not None,
-                overdue,
-            )
+                p
+                for p in projects
+                if self._text(p.get("project_id")) == self._text(project_id)
+            ),
+            None,
         )
-        if mode_count > 1:
-            raise ValueError(
-                f"{field_name}: from/to, period, within_days, overdue 중 하나만 사용할 수 있습니다."
-            )
+        return {"found": project is not None, "project": project}
 
-        if has_explicit_range:
-            start = self._parse_date(from_value) if from_value else None
-            end = self._parse_date(to_value) if to_value else None
-            if from_value and start is None:
-                raise ValueError(f"{field_name}_from은 YYYY-MM-DD 형식이어야 합니다.")
-            if to_value and end is None:
-                raise ValueError(f"{field_name}_to는 YYYY-MM-DD 형식이어야 합니다.")
-        elif period:
-            start, end = self._get_period_range(period, today)
-            if start is None or end is None:
-                raise ValueError(f"지원하지 않는 기간입니다: {period}")
-        elif within_days is not None:
-            if within_days < 0:
-                raise ValueError("within_days는 0 이상이어야 합니다.")
-            start, end = today, today + timedelta(days=within_days)
-        elif overdue:
-            start, end = None, today - timedelta(days=1)
-        else:
-            return None, None
+    def search_sales_projects(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        keyword: str,
+        top: int = 20,
+    ):
+        return self.query_sales_projects(
+            hostname=hostname,
+            site_path=site_path,
+            list_name=list_name,
+            keyword=keyword,
+            top=top,
+        )
 
-        if start is not None and end is not None and start > end:
-            raise ValueError(f"{field_name}: 시작일은 종료일보다 늦을 수 없습니다.")
-        return start, end
+    def query_sales_projects(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        keyword: str | None = None,
+        sales_stage: str | None = None,
+        contract_status: str | None = None,
+        collection_status: str | None = None,
+        inspection_status: str | None = None,
+        owner_name: str | None = None,
+        department: str | None = None,
+        priority: str | None = None,
+        date_field: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        within_days: int | None = None,
+        business_amount_min: float | None = None,
+        business_amount_max: float | None = None,
+        top: int = 20,
+    ):
+        projects = self._projects(hostname, site_path, list_name, 500)
+        fields = (
+            "project_id",
+            "project_name",
+            "customer_name",
+            "owner_name",
+            "department",
+            "project_type",
+            "memo",
+        )
+
+        matched_keyword = projects
+        if keyword not in (None, ""):
+            needle = self._text(keyword)
+            matched_keyword = [
+                project
+                for project in projects
+                if any(needle in self._text(project.get(field)) for field in fields)
+            ]
+
+        matched, filters = self._filter_projects_list(
+            matched_keyword,
+            sales_stage=sales_stage,
+            contract_status=contract_status,
+            collection_status=collection_status,
+            inspection_status=inspection_status,
+            owner_name=owner_name,
+            department=department,
+            priority=priority,
+            date_field=date_field,
+            date_from=date_from,
+            date_to=date_to,
+            period=period,
+            within_days=within_days,
+            business_amount_min=business_amount_min,
+            business_amount_max=business_amount_max,
+        )
+        return {
+            "keyword": keyword,
+            "count": len(matched[:top]),
+            "match_mode": "all",
+            "filters": filters,
+            "projects": matched[:top],
+        }
 
     def filter_sales_projects(
         self,
@@ -545,208 +739,40 @@ class SalesService:
         list_name: str,
         sales_stage: str | None = None,
         contract_status: str | None = None,
-        payment_status: str | None = None,
+        collection_status: str | None = None,
+        inspection_status: str | None = None,
         owner_name: str | None = None,
-        contract_due_from: str | None = None,
-        contract_due_to: str | None = None,
-        contract_due_period: str | None = None,
-        contract_due_within_days: int | None = None,
-        delivery_due_from: str | None = None,
-        delivery_due_to: str | None = None,
-        delivery_due_period: str | None = None,
-        delivery_due_within_days: int | None = None,
-        payment_due_from: str | None = None,
-        payment_due_to: str | None = None,
-        payment_due_period: str | None = None,
-        payment_due_within_days: int | None = None,
-        payment_overdue: bool = False,
-        bid_due_from: str | None = None,
-        bid_due_to: str | None = None,
-        bid_due_period: str | None = None,
-        bid_due_within_days: int | None = None,
-        proposal_due_from: str | None = None,
-        proposal_due_to: str | None = None,
-        proposal_due_period: str | None = None,
-        proposal_due_within_days: int | None = None,
-        project_end_from: str | None = None,
-        project_end_to: str | None = None,
-        project_end_period: str | None = None,
-        project_end_within_days: int | None = None,
-        expected_amount_min: float | None = None,
-        expected_amount_max: float | None = None,
-        unpaid_amount_min: float | None = None,
-        unpaid_amount_max: float | None = None,
+        department: str | None = None,
+        priority: str | None = None,
+        date_field: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        period: str | None = None,
+        within_days: int | None = None,
+        business_amount_min: float | None = None,
+        business_amount_max: float | None = None,
         top: int = 500,
     ):
-        text_filters = {
-            "sales_stage": sales_stage,
-            "contract_status": contract_status,
-            "payment_status": payment_status,
-            "owner_name": owner_name,
-        }
-        active_text_filters = {
-            key: value
-            for key, value in text_filters.items()
-            if value is not None and str(value).strip()
-        }
-        today = self._today()
-        date_filters = {
-            "contract_due_date": self._resolve_date_filter(
-                "contract_due_date",
-                contract_due_from,
-                contract_due_to,
-                contract_due_period,
-                contract_due_within_days,
-                False,
-                today,
-            ),
-            "delivery_due_date": self._resolve_date_filter(
-                "delivery_due_date",
-                delivery_due_from,
-                delivery_due_to,
-                delivery_due_period,
-                delivery_due_within_days,
-                False,
-                today,
-            ),
-            "payment_due_date": self._resolve_date_filter(
-                "payment_due_date",
-                payment_due_from,
-                payment_due_to,
-                payment_due_period,
-                payment_due_within_days,
-                payment_overdue,
-                today,
-            ),
-            "bid_due_date": self._resolve_date_filter(
-                "bid_due_date",
-                bid_due_from,
-                bid_due_to,
-                bid_due_period,
-                bid_due_within_days,
-                False,
-                today,
-            ),
-            "proposal_due_date": self._resolve_date_filter(
-                "proposal_due_date",
-                proposal_due_from,
-                proposal_due_to,
-                proposal_due_period,
-                proposal_due_within_days,
-                False,
-                today,
-            ),
-            "project_end_date": self._resolve_date_filter(
-                "project_end_date",
-                project_end_from,
-                project_end_to,
-                project_end_period,
-                project_end_within_days,
-                False,
-                today,
-            ),
-        }
-        amount_filters = {
-            "expected_amount": (expected_amount_min, expected_amount_max),
-            "unpaid_amount": (unpaid_amount_min, unpaid_amount_max),
-        }
-        projects = self._projects(hostname, site_path, list_name, top)
-
-        def _matches(project: dict) -> bool:
-            text_matches = all(
-                self._normalize_filter_value(project.get(field_name))
-                == self._normalize_filter_value(expected)
-                for field_name, expected in active_text_filters.items()
-            )
-            if not text_matches:
-                return False
-
-            for field_name, (from_value, to_value) in date_filters.items():
-                if not from_value and not to_value:
-                    continue
-                project_date = self._parse_date(project.get(field_name))
-                from_date = self._parse_date(from_value)
-                to_date = self._parse_date(to_value)
-                if project_date is None:
-                    return False
-                if from_date is not None and project_date < from_date:
-                    return False
-                if to_date is not None and project_date > to_date:
-                    return False
-
-            for field_name, (minimum, maximum) in amount_filters.items():
-                if minimum is None and maximum is None:
-                    continue
-                amount = self._to_number(project.get(field_name))
-                if minimum is not None and amount < minimum:
-                    return False
-                if maximum is not None and amount > maximum:
-                    return False
-
-            return True
-
-        matched = [project for project in projects if _matches(project)]
-        active_filters = dict(active_text_filters)
-        for field_name, (from_value, to_value) in date_filters.items():
-            if from_value:
-                active_filters[f"{field_name}_from"] = from_value
-            if to_value:
-                active_filters[f"{field_name}_to"] = to_value
-        for field_name, (minimum, maximum) in amount_filters.items():
-            if minimum is not None:
-                active_filters[f"{field_name}_min"] = minimum
-            if maximum is not None:
-                active_filters[f"{field_name}_max"] = maximum
-
-        return {
-            "count": len(matched),
-            "filters": active_filters,
-            "match_mode": "all",
-            "projects": matched,
-        }
-
-    def search_sales_projects(
-        self,
-        hostname: str,
-        site_path: str,
-        list_name: str,
-        keyword: str,
-        top: int = 500,
-    ):
-        needle = keyword.strip().lower()
-        projects = self._projects(hostname, site_path, list_name, top)
-
-        if not needle:
-            return {
-                "keyword": keyword,
-                "count": 0,
-                "projects": [],
-            }
-
-        def _matches(project: dict) -> bool:
-            haystack = " ".join(
-                str(project.get(field, ""))
-                for field in (
-                    "project_id",
-                    "project_name",
-                    "customer_name",
-                    "owner_name",
-                    "sales_stage",
-                    "contract_status",
-                    "payment_status",
-                    "next_action",
-                    "memo",
-                )
-            ).lower()
-            return needle in haystack
-
-        matched = [project for project in projects if _matches(project)]
-
-        return {
-            "keyword": keyword,
-            "count": len(matched),
-            "projects": matched,
-        }
+        return self.query_sales_projects(
+            hostname=hostname,
+            site_path=site_path,
+            list_name=list_name,
+            sales_stage=sales_stage,
+            contract_status=contract_status,
+            collection_status=collection_status,
+            inspection_status=inspection_status,
+            owner_name=owner_name,
+            department=department,
+            priority=priority,
+            date_field=date_field,
+            date_from=date_from,
+            date_to=date_to,
+            period=period,
+            within_days=within_days,
+            business_amount_min=business_amount_min,
+            business_amount_max=business_amount_max,
+            top=top,
+        )
 
     def get_sales_recommendations(
         self,
@@ -756,97 +782,44 @@ class SalesService:
         period: str = "this_month",
         top: int = 500,
     ):
-        projects = self._projects(hostname, site_path, list_name, top)
-        today = self._today()
-        start_date, end_date = self._get_period_range(period, today)
+        overdue = self.get_overdue_collection_projects(
+            hostname,
+            site_path,
+            list_name,
+            top=top,
+        )
+        contracts = self.get_date_due_projects(
+            hostname,
+            site_path,
+            list_name,
+            "contract_due_date",
+            period=period,
+            top=top,
+        )
         recommendations = []
-
-        for project in projects:
-            project_id = str(project.get("project_id") or project.get("id") or "")
-            project_name = self._default_text(project.get("project_name"))
-            owner_name = self._default_text(project.get("owner_name"))
-            contract_days = self._days_until(project.get("contract_due_date"), today)
-            delivery_days = self._days_until(project.get("delivery_due_date"), today)
-            payment_days = self._days_until(project.get("payment_due_date"), today)
-            unpaid_amount = self._to_number(project.get("unpaid_amount"))
-
-            if contract_days is not None and contract_days <= 7:
-                recommendations.append(
-                    {
-                        "id": f"{project_id}:contract_follow_up",
-                        "type": "follow_up",
-                        "priority": "high" if contract_days <= 3 else "medium",
-                        "project_id": project_id,
-                        "project_name": project_name,
-                        "owner_name": owner_name,
-                        "due_date": project.get("contract_due_date"),
-                        "reason": f"계약 예정일이 {contract_days}일 남았습니다.",
-                        "suggested_action": "Planner follow-up task",
-                    }
-                )
-
-            if delivery_days is not None and delivery_days <= 7:
-                recommendations.append(
-                    {
-                        "id": f"{project_id}:delivery_follow_up",
-                        "type": "delivery",
-                        "priority": "high" if delivery_days <= 3 else "medium",
-                        "project_id": project_id,
-                        "project_name": project_name,
-                        "owner_name": owner_name,
-                        "due_date": project.get("delivery_due_date"),
-                        "reason": f"납품 예정일이 {delivery_days}일 남았습니다.",
-                        "suggested_action": "Calendar reminder or Planner task",
-                    }
-                )
-
-            if payment_days is not None and payment_days <= 7 and unpaid_amount > 0:
-                recommendations.append(
-                    {
-                        "id": f"{project_id}:payment_follow_up",
-                        "type": "payment",
-                        "priority": "high" if payment_days <= 0 else "medium",
-                        "project_id": project_id,
-                        "project_name": project_name,
-                        "owner_name": owner_name,
-                        "due_date": project.get("payment_due_date"),
-                        "reason": "수금 예정일이 임박했거나 지났고 미수금이 남아 있습니다.",
-                        "suggested_action": "To Do or follow-up task",
-                    }
-                )
-
-            if unpaid_amount > 0 and self._is_before_today(
-                project.get("payment_due_date"),
-                today,
-            ):
-                recommendations.append(
-                    {
-                        "id": f"{project_id}:overdue_payment",
-                        "type": "overdue_payment",
-                        "priority": "high",
-                        "project_id": project_id,
-                        "project_name": project_name,
-                        "owner_name": owner_name,
-                        "due_date": project.get("payment_due_date"),
-                        "reason": "수금 예정일이 지났고 미수금이 남아 있습니다.",
-                        "suggested_action": "Immediate collection follow-up",
-                    }
-                )
-
-        if start_date and end_date:
-            recommendations = [
-                recommendation
-                for recommendation in recommendations
-                if self._is_in_period(
-                    recommendation.get("due_date"),
-                    start_date,
-                    end_date,
-                )
-                or recommendation["type"] == "overdue_payment"
-            ]
-
-        return {
-            "period": period,
-            "count": len(recommendations),
-            "recommendations": recommendations,
-        }
+        for project in overdue["projects"]:
+            recommendations.append(
+                {
+                    "type": "overdue_collection",
+                    "priority": "high",
+                    "project_id": project.get("project_id"),
+                    "project_name": project.get("project_name"),
+                    "owner_name": project.get("owner_name"),
+                    "reason": "예정일이 지났지만 수금일이 등록되지 않았습니다.",
+                    "suggested_action": "고객 수금 일정을 확인해 주세요.",
+                }
+            )
+        for project in contracts["projects"]:
+            recommendations.append(
+                {
+                    "type": "contract_due",
+                    "priority": "normal",
+                    "project_id": project.get("project_id"),
+                    "project_name": project.get("project_name"),
+                    "owner_name": project.get("owner_name"),
+                    "due_date": project.get("contract_due_date"),
+                    "reason": "계약 예정일이 조회 기간에 포함됩니다.",
+                    "suggested_action": "계약 진행 상황을 확인해 주세요.",
+                }
+            )
+        return {"count": len(recommendations), "recommendations": recommendations}

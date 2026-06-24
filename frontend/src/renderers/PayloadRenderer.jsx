@@ -9,6 +9,7 @@ import {
 } from "./calendar/CalendarRenderer";
 import {
   ListItemsRenderer,
+  SiteListsRenderer,
   TeamListsRenderer,
   TeamsListRenderer,
 } from "./lists/ListsRenderer";
@@ -26,8 +27,12 @@ import {
 } from "./todo/TodoRenderer";
 import {
   SalesPipelineRenderer,
+  SalesAmountSummaryRenderer,
+  SalesCollectionListRenderer,
+  SalesGroupSummaryRenderer,
   SalesProjectDetailRenderer,
   SalesProjectListRenderer,
+  SalesRankingRenderer,
   SalesRecommendationsRenderer,
   SalesSummaryRenderer,
 } from "./sales/SalesRenderer";
@@ -93,6 +98,8 @@ export default function PayloadRenderer({ response, onSelectClarification }) {
       return <TeamsListRenderer payload={response} />;
     case "TEAM_LISTS":
       return <TeamListsRenderer payload={response} />;
+    case "SITE_LISTS":
+      return <SiteListsRenderer payload={response} />;
     case "LIST_ITEMS":
       return <ListItemsRenderer payload={response} />;
     case "SALES_SUMMARY":
@@ -103,6 +110,14 @@ export default function PayloadRenderer({ response, onSelectClarification }) {
       return <SalesProjectListRenderer payload={response} />;
     case "SALES_PROJECT_DETAIL":
       return <SalesProjectDetailRenderer payload={response} />;
+    case "SALES_COLLECTION_LIST":
+      return <SalesCollectionListRenderer payload={response} />;
+    case "SALES_AMOUNT_SUMMARY":
+      return <SalesAmountSummaryRenderer payload={response} />;
+    case "SALES_RANKING":
+      return <SalesRankingRenderer payload={response} />;
+    case "SALES_GROUP_SUMMARY":
+      return <SalesGroupSummaryRenderer payload={response} />;
     case "SALES_RECOMMENDATIONS":
       return <SalesRecommendationsRenderer payload={response} />;
     case "DOCUMENT_SEARCH":

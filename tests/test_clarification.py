@@ -31,11 +31,31 @@ class FakeAgent:
     execution_tool_names = set()
 
     def __init__(self, responses=None):
-        self.responses = list(responses or [{"success": True, "payload": {"type": "text", "data": {}}}])
+        self.responses = list(
+            responses or [{"success": True, "payload": {"type": "text", "data": {}}}]
+        )
         self.calls = []
+        self.clarified_calls = []
 
     async def run(self, **kwargs):
         self.calls.append(kwargs)
+        return self.responses.pop(0)
+
+    async def execute_clarified_request(
+        self,
+        user_id,
+        access_token,
+        target_tool,
+        arguments,
+    ):
+        self.clarified_calls.append(
+            {
+                "user_id": user_id,
+                "access_token": access_token,
+                "target_tool": target_tool,
+                "arguments": arguments,
+            }
+        )
         return self.responses.pop(0)
 
 
@@ -54,13 +74,13 @@ def clarification_response():
         "success": True,
         "payload": {
             "type": "clarification_required",
-            "message": "어떤 마감인가요?",
+            "message": "어떤 마감 일정인가요?",
             "data": {
                 "pending_clarification": {
                     "original_message": "마감 일정 보여줘",
                     "target_tool": "filter_sales_projects",
                     "base_arguments": {},
-                    "question": "어떤 마감인가요?",
+                    "question": "어떤 마감 일정인가요?",
                     "options": [
                         {
                             "id": "bid",
@@ -87,7 +107,7 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
             domain=AgentDomain.SALES,
             original_message="마감 일정",
             target_tool="filter_sales_projects",
-            question="어떤 마감인가요?",
+            question="어떤 마감 일정인가요?",
             options=[
                 ClarificationOption(id="bid", label="입찰 마감"),
                 ClarificationOption(id="proposal", label="제안서 제출"),
@@ -101,6 +121,28 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(by_label.selected_option_id, "bid")
         self.assertEqual(by_number.selected_option_id, "proposal")
+
+    def test_soft_match_accepts_longer_natural_phrase(self):
+        now = datetime.now(timezone.utc)
+        pending = PendingClarification(
+            clarification_id="c1",
+            domain=AgentDomain.SALES,
+            original_message="전체 영업 현황 요약해줘",
+            target_tool="get_sales_summary",
+            question="전체 영업 현황 요약에 포함할 내용을 선택해 주세요.",
+            options=[
+                ClarificationOption(id="amount", label="사업금액"),
+                ClarificationOption(id="status", label="상태별 현황"),
+                ClarificationOption(id="all", label="모두 포함"),
+            ],
+            created_at=now,
+            expires_at=now + timedelta(minutes=10),
+        )
+
+        matched = ClarificationResolver._soft_match("상태별 현황 요약", pending)
+
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched.selected_option_id, "status")
 
     async def test_orchestrator_stores_and_resumes_clarification(self):
         completed = {
@@ -139,9 +181,16 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["payload"]["type"], "clarification_required")
         self.assertEqual(second["payload"]["type"], "sales_project_list")
         self.assertEqual(len(router.calls), 1)
-        self.assertEqual(len(sales.calls), 2)
-        self.assertIn("마감 일정 보여줘", sales.calls[1]["user_message"])
-        self.assertIn("입찰 마감", sales.calls[1]["user_message"])
+        self.assertEqual(len(sales.calls), 1)
+        self.assertEqual(len(sales.clarified_calls), 1)
+        self.assertEqual(
+            sales.clarified_calls[0]["target_tool"],
+            "filter_sales_projects",
+        )
+        self.assertEqual(
+            sales.clarified_calls[0]["arguments"]["deadline_type"],
+            "bid",
+        )
 
 
 if __name__ == "__main__":

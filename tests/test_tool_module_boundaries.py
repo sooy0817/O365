@@ -56,6 +56,7 @@ EXPECTED_DOMAIN_TOOLS = {
         "get_joined_teams",
         "get_team_lists",
         "get_list_items",
+        "get_site_lists_by_path",
     },
     "document_tools.py": {
         "search_documents",
@@ -79,6 +80,7 @@ EXPECTED_PAYLOAD_TYPES = {
     "notification_confirm_required",
     "teams_list",
     "team_lists",
+    "site_lists",
     "list_items",
     "document_search",
     "document_content",
