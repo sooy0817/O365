@@ -43,6 +43,7 @@ class PayloadType(str, Enum):
     TEXT = "text"
     ERROR = "error"
     AUTH_REQUIRED = "auth_required"
+    CLARIFICATION_REQUIRED = "clarification_required"
     SALES_SUMMARY = "sales_summary"
     SALES_PIPELINE = "sales_pipeline"
     SALES_PROJECT_LIST = "sales_project_list"
@@ -76,6 +77,42 @@ class PendingAction(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     expires_at: datetime | None = None
+
+
+class ClarificationOption(BaseModel):
+    id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    description: str | None = None
+    arguments_patch: dict[str, Any] = Field(default_factory=dict)
+
+
+class PendingClarification(BaseModel):
+    clarification_id: str = Field(min_length=1)
+    domain: AgentDomain
+    original_message: str = Field(min_length=1)
+    target_tool: str = Field(min_length=1)
+    base_arguments: dict[str, Any] = Field(default_factory=dict)
+    question: str = Field(min_length=1)
+    options: list[ClarificationOption] = Field(min_length=2)
+    allow_free_text: bool = True
+    created_at: datetime
+    expires_at: datetime | None = None
+    attempts: int = Field(default=0, ge=0)
+
+
+class ClarificationDecision(str, Enum):
+    RESOLVED = "RESOLVED"
+    REASK = "REASK"
+    CANCEL = "CANCEL"
+    NEW_REQUEST = "NEW_REQUEST"
+
+
+class ClarificationResolution(BaseModel):
+    decision: ClarificationDecision
+    selected_option_id: str | None = None
+    arguments_patch: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason: str = Field(min_length=1)
 
 
 class AgentContext(BaseModel):

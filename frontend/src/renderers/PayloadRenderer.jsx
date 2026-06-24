@@ -1,5 +1,6 @@
 import AuthRequiredRenderer from "./AuthRenderer";
 import GenericRenderer from "./GenericRenderer";
+import ClarificationRenderer from "./clarification/ClarificationRenderer";
 import {
   CalendarConfirmRenderer,
   CalendarConflictRenderer,
@@ -31,7 +32,7 @@ import {
   SalesSummaryRenderer,
 } from "./sales/SalesRenderer";
 
-export default function PayloadRenderer({ response }) {
+export default function PayloadRenderer({ response, onSelectClarification }) {
   if (!response) return <div className="content">응답이 비어 있어요.</div>;
 
   if (typeof response === "string") {
@@ -53,6 +54,13 @@ export default function PayloadRenderer({ response }) {
       );
     case "AUTH_REQUIRED":
       return <AuthRequiredRenderer payload={response} />;
+    case "CLARIFICATION_REQUIRED":
+      return (
+        <ClarificationRenderer
+          payload={response}
+          onSelect={onSelectClarification}
+        />
+      );
     case "CALENDAR_LIST":
       return <CalendarListRenderer payload={response} />;
     case "CALENDAR_EVENT_CREATED":

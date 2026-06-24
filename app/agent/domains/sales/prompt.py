@@ -20,11 +20,12 @@ def build_sales_prompt() -> str:
 - get_owner_dashboard: 담당자별 실적 집계
 - get_sales_project_detail: project_id 기반 상세 조회
 - search_sales_projects: 고객명, 사업명 등의 일반 키워드 검색
-- filter_sales_projects: 상태, 담당자, 예정일, 금액 조건 조회
+- filter_sales_projects: 상태, 담당자, 계약·납품·수금·입찰·제안서·종료 일정, 금액 조건 조회
 - get_sales_recommendations: 계약, 납품, 수금 위험과 추천 업무 분석
 
 조회 원칙:
-- 계약예정일, 납품예정일, 수금예정일, 연체 미수금 조회는 모두 filter_sales_projects를 사용한다.
+- 계약예정일, 납품예정일, 수금예정일, 입찰마감일, 제안서제출일,
+  프로젝트종료일, 연체 미수금 조회는 모두 filter_sales_projects를 사용한다.
 - 여러 조건은 여러 도구로 나누지 말고 한 번의 filter_sales_projects 호출에 모두 전달한다.
 - filter_sales_projects에 전달된 조건은 모두 AND로 결합된다.
 - 상태값을 일반 keyword 검색으로 처리하지 않는다.
@@ -43,6 +44,11 @@ def build_sales_prompt() -> str:
 - "3일 이내 계약 예정"은 contract_due_within_days=3이다.
 - "7일 이내 납품 예정"은 delivery_due_within_days=7이다.
 - "연체된 미수금"은 payment_overdue=true, unpaid_amount_min=1이다.
+- "이번 달 입찰 마감"은 bid_due_period="this_month"다.
+- "3일 이내 제안서 제출"은 proposal_due_within_days=3이다.
+- "다음 달 프로젝트 종료"는 project_end_period="next_month"다.
+- "9월에 입찰 마감"처럼 특정 월을 말하면 next_month가 아니라 해당 연도의 월 범위를 from/to로 넣는다.
+- 예: 현재가 2026년이라면 "9월에 입찰 마감"은 bid_due_from="2026-09-01", bid_due_to="2026-09-30"다.
 - 사용자가 정확한 날짜 범위를 지정했을 때만 해당 from/to에 YYYY-MM-DD를 넣는다.
 - 같은 예정일에 from/to, period, within_days를 동시에 사용하지 않는다.
 - 상대 날짜를 직접 계산해 from/to로 바꾸지 않는다. period 또는 within_days를 사용한다.

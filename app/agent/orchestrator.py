@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -7,12 +8,16 @@ from typing import Any
 from app.agent.contracts import (
     AgentDomain,
     Channel,
+    ClarificationDecision,
+    ClarificationOption,
     ConfirmationDecision,
     PendingAction,
+    PendingClarification,
     RouteDecision,
     RouteSource,
 )
 from app.agent.pending_action_store import PendingActionStore
+from app.agent.pending_clarification_store import PendingClarificationStore
 from app.observability.langfuse_tracing import trace_request
 
 
@@ -24,6 +29,8 @@ class O365Orchestrator:
         general_agent: Any | None = None,
         pending_action_store: PendingActionStore | None = None,
         confirmation_resolver: Any | None = None,
+        pending_clarification_store: PendingClarificationStore | None = None,
+        clarification_resolver: Any | None = None,
         todo_agent: Any | None = None,
         lists_agent: Any | None = None,
         sales_agent: Any | None = None,
@@ -82,6 +89,10 @@ class O365Orchestrator:
         }
         self.pending_actions = pending_action_store or PendingActionStore()
         self.confirmation_resolver = confirmation_resolver
+        self.pending_clarifications = (
+            pending_clarification_store or PendingClarificationStore()
+        )
+        self.clarification_resolver = clarification_resolver
         self.active_domains: dict[str, AgentDomain] = {}
 
     async def run(
@@ -201,6 +212,99 @@ class O365Orchestrator:
             if pending_action is not None:
                 self.pending_actions.cancel(conversation_key)
 
+            pending_clarification, clarification_expired = (
+                self.pending_clarifications.get_with_status(conversation_key)
+            )
+            if clarification_expired:
+                response = self._expired_clarification_response()
+                trace.update(
+                    output=self._trace_output(response),
+                    metadata={"pending_clarification_expired": True},
+                )
+                return response
+
+            if pending_clarification is not None:
+                try:
+                    resolution = await self._resolve_clarification(
+                        user_message=user_message,
+                        pending=pending_clarification,
+                    )
+                except Exception as error:
+                    print("[Clarification Resolver Error]", repr(error))
+                    response = self._clarification_unavailable_response()
+                    trace.update(
+                        output=self._trace_output(response),
+                        metadata={"clarification_error": type(error).__name__},
+                        level="WARNING",
+                    )
+                    return response
+
+                if resolution.decision == ClarificationDecision.CANCEL:
+                    self.pending_clarifications.cancel(conversation_key)
+                    response = self._cancelled_clarification_response()
+                    trace.update(output=self._trace_output(response))
+                    return response
+
+                if resolution.decision == ClarificationDecision.REASK:
+                    response = self._pending_clarification_response(
+                        pending_clarification,
+                        message="선택을 정확히 이해하지 못했습니다. 아래 항목 중 하나를 선택하거나 원하는 내용을 조금 더 자세히 알려주세요.",
+                    )
+                    trace.update(output=self._trace_output(response))
+                    return response
+
+                if resolution.decision == ClarificationDecision.RESOLVED:
+                    claimed = self.pending_clarifications.claim(conversation_key)
+                    if claimed is None:
+                        response = self._expired_clarification_response()
+                        trace.update(output=self._trace_output(response))
+                        return response
+
+                    selected = next(
+                        (
+                            option
+                            for option in claimed.options
+                            if option.id == resolution.selected_option_id
+                        ),
+                        None,
+                    )
+                    arguments = dict(claimed.base_arguments)
+                    if selected is not None:
+                        arguments.update(selected.arguments_patch)
+                    arguments.update(resolution.arguments_patch)
+                    clarified_message = (
+                        f"원래 질문: {claimed.original_message}\n"
+                        f"사용자의 추가 답변: {user_message}\n"
+                        f"선택된 의미: {selected.label if selected else user_message}\n"
+                        f"현재까지 확정된 조건: {json.dumps(arguments, ensure_ascii=False, default=str)}"
+                    )
+                    self.active_domains[conversation_key] = claimed.domain
+                    agent = self.domain_agents.get(claimed.domain)
+                    if agent is None:
+                        response = self._unsupported_domain_response(claimed.domain)
+                    else:
+                        response = await agent.run(
+                            user_id=user_id,
+                            user_message=clarified_message,
+                            access_token=access_token,
+                            thread_id=conversation_key,
+                        )
+                        response = self._capture_pending_action(
+                            conversation_key=conversation_key,
+                            response=response,
+                            domain=claimed.domain,
+                        )
+                        response = self._capture_pending_clarification(
+                            conversation_key=conversation_key,
+                            response=response,
+                            domain=claimed.domain,
+                        )
+                    trace.update(output=self._trace_output(response))
+                    return response
+
+                if resolution.decision == ClarificationDecision.NEW_REQUEST:
+                    self.pending_clarifications.cancel(conversation_key)
+
             try:
                 decision = await self._route(
                     user_message=user_message,
@@ -236,6 +340,11 @@ class O365Orchestrator:
                     thread_id=conversation_key,
                 )
                 response = self._capture_pending_action(
+                    conversation_key=conversation_key,
+                    response=response,
+                    domain=decision.domain,
+                )
+                response = self._capture_pending_clarification(
                     conversation_key=conversation_key,
                     response=response,
                     domain=decision.domain,
@@ -332,6 +441,63 @@ class O365Orchestrator:
             pending_action=pending_action,
         )
 
+    async def _resolve_clarification(
+        self,
+        user_message: str,
+        pending: PendingClarification,
+    ):
+        if self.clarification_resolver is None:
+            from app.agent.clarification.resolver import ClarificationResolver
+
+            self.clarification_resolver = ClarificationResolver()
+        return await self.clarification_resolver.resolve(
+            user_message=user_message,
+            pending=pending,
+        )
+
+    def _capture_pending_clarification(
+        self,
+        conversation_key: str,
+        response: dict,
+        domain: AgentDomain,
+    ) -> dict:
+        if not isinstance(response, dict):
+            return response
+        payload = response.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") != "clarification_required":
+            return response
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return response
+        prepared = data.get("pending_clarification")
+        if not isinstance(prepared, dict):
+            return response
+
+        try:
+            options = [
+                ClarificationOption.model_validate(option)
+                for option in prepared.get("options", [])
+            ]
+            now = datetime.now(timezone.utc)
+            pending = PendingClarification(
+                clarification_id=str(uuid.uuid4()),
+                domain=domain,
+                original_message=str(prepared["original_message"]),
+                target_tool=str(prepared["target_tool"]),
+                base_arguments=dict(prepared.get("base_arguments") or {}),
+                question=str(prepared["question"]),
+                options=options,
+                allow_free_text=bool(prepared.get("allow_free_text", True)),
+                created_at=now,
+                expires_at=now + timedelta(seconds=self._clarification_ttl_seconds()),
+            )
+        except Exception as error:
+            print("[Pending Clarification Capture Error]", repr(error))
+            return self._clarification_unavailable_response()
+
+        self.pending_clarifications.put(conversation_key, pending)
+        return self._pending_clarification_response(pending)
+
     @staticmethod
     def _conversation_key(channel: Channel, conversation_id: str) -> str:
         return f"{channel.value}:{conversation_id}"
@@ -427,6 +593,84 @@ class O365Orchestrator:
             return max(30, int(os.getenv("CALENDAR_CONFIRMATION_TTL_SECONDS", "600")))
         except ValueError:
             return 600
+
+    @staticmethod
+    def _clarification_ttl_seconds() -> int:
+        try:
+            return max(30, int(os.getenv("CLARIFICATION_TTL_SECONDS", "600")))
+        except ValueError:
+            return 600
+
+    @staticmethod
+    def _pending_clarification_response(
+        pending: PendingClarification,
+        message: str | None = None,
+    ) -> dict:
+        return {
+            "success": True,
+            "payload": {
+                "type": "clarification_required",
+                "title": "추가 정보가 필요합니다",
+                "message": message or pending.question,
+                "data": {
+                    "clarification_id": pending.clarification_id,
+                    "expires_at": (
+                        pending.expires_at.isoformat()
+                        if pending.expires_at is not None
+                        else None
+                    ),
+                    "allow_free_text": pending.allow_free_text,
+                    "options": [
+                        {
+                            "id": option.id,
+                            "label": option.label,
+                            "description": option.description,
+                        }
+                        for option in pending.options
+                    ],
+                },
+            },
+            "error": None,
+        }
+
+    @staticmethod
+    def _cancelled_clarification_response() -> dict:
+        return {
+            "success": True,
+            "payload": {
+                "type": "text",
+                "title": None,
+                "message": "추가 질문을 취소했습니다. 새로운 요청을 말씀해 주세요.",
+                "data": {},
+            },
+            "error": None,
+        }
+
+    @staticmethod
+    def _expired_clarification_response() -> dict:
+        return {
+            "success": False,
+            "payload": {
+                "type": "text",
+                "title": None,
+                "message": "추가 질문의 대기 시간이 만료되었습니다. 요청을 다시 말씀해 주세요.",
+                "data": {},
+            },
+            "error": "pending_clarification_expired",
+        }
+
+    @staticmethod
+    def _clarification_unavailable_response() -> dict:
+        return {
+            "success": False,
+            "payload": {
+                "type": "error",
+                "title": "추가 질문 처리 오류",
+                "message": "답변을 해석하지 못했습니다. 요청을 다시 말씀해 주세요.",
+                "data": {},
+            },
+            "error": "clarification_unavailable",
+        }
 
     @staticmethod
     def _no_pending_action_response() -> dict:

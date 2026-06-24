@@ -76,6 +76,23 @@ def _render_auth(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_clarification(payload: dict[str, Any]) -> str:
+    data = payload.get("data") or {}
+    options = data.get("options") or []
+    lines = [f"**❓ {_title(payload, '추가 정보가 필요합니다')}**"]
+    if payload.get("message"):
+        lines.extend(["", str(payload["message"])])
+    for index, option in enumerate(options, start=1):
+        label = option.get("label") or option.get("id") or f"선택지 {index}"
+        description = option.get("description")
+        lines.append(f"{index}. **{label}**")
+        if description:
+            lines.append(f"   - {description}")
+    if data.get("allow_free_text", True):
+        lines.extend(["", "번호, 선택지 이름 또는 원하는 내용을 직접 입력해 주세요."])
+    return "\n".join(lines)
+
+
 def _render_calendar_list(payload: dict[str, Any]) -> str:
     events = (payload.get("data") or {}).get("events") or []
     lines = [f"**📅 {_title(payload, '일정 조회 결과')}**"]
@@ -271,6 +288,8 @@ def _render_sales_summary(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
     owners = data.get("owners") or []
     lines = [f"**📊 {_title(payload, '영업 현황 요약')}**"]
+    if payload.get("message"):
+        lines.extend(["", str(payload["message"])])
 
     if owners:
         for index, owner in enumerate(owners[:MAX_ITEMS], start=1):
@@ -315,7 +334,10 @@ def _render_sales_summary(payload: dict[str, Any]) -> str:
 def _render_sales_pipeline(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
     stages = data.get("stages") or []
-    lines = [f"**📈 {_title(payload, '사업 단계 현황')}**", ""]
+    lines = [f"**📈 {_title(payload, '사업 단계 현황')}**"]
+    if payload.get("message"):
+        lines.extend(["", str(payload["message"])])
+    lines.append("")
     lines.append(f"전체 {_value(data.get('total_projects'), '0')}건")
     if not stages:
         lines.extend(["", "표시할 사업 단계가 없습니다."])
@@ -341,6 +363,9 @@ def _append_sales_project(lines: list[str], project: dict[str, Any], index: int 
             f"   - 계약 예정: {_value(project.get('contract_due_date'))}",
             f"   - 납품 예정: {_value(project.get('delivery_due_date'))}",
             f"   - 수금 예정: {_value(project.get('payment_due_date'))}",
+            f"   - 입찰 마감: {_value(project.get('bid_due_date'))}",
+            f"   - 제안서 제출: {_value(project.get('proposal_due_date'))}",
+            f"   - 프로젝트 종료: {_value(project.get('project_end_date'))}",
             f"   - 예상 매출: {_money(project.get('expected_amount'))}",
             f"   - 미수금: {_money(project.get('unpaid_amount'))}",
             f"   - 사업 ID: {_value(project.get('project_id'))}",
@@ -353,7 +378,10 @@ def _append_sales_project(lines: list[str], project: dict[str, Any], index: int 
 def _render_sales_project_list(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
     projects = data.get("projects") or []
-    lines = [f"**📋 {_title(payload, '영업 사업 목록')}**", ""]
+    lines = [f"**📋 {_title(payload, '영업 사업 목록')}**"]
+    if payload.get("message"):
+        lines.extend(["", str(payload["message"])])
+    lines.append("")
     lines.append(f"총 {_value(data.get('count'), str(len(projects)))}건")
     if data.get("total_unpaid_amount") is not None:
         lines.append(f"미수금 합계: {_money(data.get('total_unpaid_amount'))}")
@@ -369,6 +397,8 @@ def _render_sales_project_list(payload: dict[str, Any]) -> str:
 def _render_sales_project_detail(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
     lines = [f"**🔎 {_title(payload, '사업 상세 정보')}**"]
+    if payload.get("message"):
+        lines.extend(["", str(payload["message"])])
     project = data.get("project")
     if not data.get("found") or not isinstance(project, dict):
         lines.extend(["", "사업 정보를 찾지 못했습니다."])
@@ -380,7 +410,10 @@ def _render_sales_project_detail(payload: dict[str, Any]) -> str:
 def _render_sales_recommendations(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
     recommendations = data.get("recommendations") or []
-    lines = [f"**💡 {_title(payload, '영업 추천 업무')}**", ""]
+    lines = [f"**💡 {_title(payload, '영업 추천 업무')}**"]
+    if payload.get("message"):
+        lines.extend(["", str(payload["message"])])
+    lines.append("")
     lines.append(f"총 {_value(data.get('count'), str(len(recommendations)))}건")
     if not recommendations:
         lines.extend(["", "현재 추천할 업무가 없습니다."])
@@ -412,6 +445,7 @@ RENDERERS: dict[str, Renderer] = {
     "text": _render_text,
     "error": _render_error,
     "auth_required": _render_auth,
+    "clarification_required": _render_clarification,
     "calendar_list": _render_calendar_list,
     "calendar_event_created": _render_calendar_created,
     "calendar_conflict": _render_calendar_conflict,

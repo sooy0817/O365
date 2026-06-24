@@ -1,4 +1,4 @@
-export default function Field({ label, children }) {
+export default function Field({ label, children, highlight = false }) {
   if (
     children === null ||
     children === undefined ||
@@ -9,10 +9,11 @@ export default function Field({ label, children }) {
   }
 
   return (
-    <div className="detailRow">
+    <div className={`detailRow${highlight ? " detailRowHighlight" : ""}`}>
       <div className="detailLabel">{label}</div>
-      <div className="detailValue">{children}</div>
+      <div className={`detailValue${highlight ? " detailValueHighlight" : ""}`}>
+        {children}
+      </div>
     </div>
   );
 }
-

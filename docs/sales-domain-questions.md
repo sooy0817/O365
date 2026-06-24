@@ -19,6 +19,9 @@
 | 미수금 연체 건 보여줘 | 연체/미수금 조회 | `filter_sales_projects(payment_overdue=true, unpaid_amount_min=1)` | 연체 미수금 프로젝트 목록 | 미수금 금액과 지연 여부 강조 |
 | 김팀장의 이번 달 계약 예정 사업 보여줘 | 복합조건 조회 | `filter_sales_projects(owner_name="김팀장", contract_due_period="this_month")` | 모든 조건을 만족한 사업 목록 | 선택된 조건은 AND로 적용 |
 | 예상매출 1억 이상이며 미수인 사업 보여줘 | 금액/상태 복합조건 | `filter_sales_projects(expected_amount_min=100000000, payment_status="미수")` | 모든 조건을 만족한 사업 목록 | 금액 경계값 포함 |
+| 이번 달 입찰 마감 사업 보여줘 | 입찰 마감 조회 | `filter_sales_projects(bid_due_period="this_month")` | 입찰 마감 사업 목록 | 입찰 마감일 기준 |
+| 3일 이내 제안서 제출 건 보여줘 | 제안서 제출 조회 | `filter_sales_projects(proposal_due_within_days=3)` | 제안서 제출 사업 목록 | 오늘부터 3일 이내 |
+| 다음 달 프로젝트 종료 건 보여줘 | 프로젝트 종료 조회 | `filter_sales_projects(project_end_period="next_month")` | 프로젝트 종료 사업 목록 | 프로젝트 종료일 기준 |
 | 담당자별 실적 알려줘 | 담당자 대시보드 조회 | `get_owner_dashboard()` | 담당자별 요약 | 예상 매출, 예상 이익, 미수금, 건수 |
 | 전체 사업 현황 요약해줘 | 전체 요약 | `get_sales_summary()` | 전체 집계 지표 | 총 사업 수, 매출, 이익, 상태 분포 |
 | 사업 단계별 현황 보여줘 | 파이프라인 분포 | `get_sales_pipeline_by_stage()` | 단계별 건수/금액 | 리드, 제안, 협상, 계약완료 등 |

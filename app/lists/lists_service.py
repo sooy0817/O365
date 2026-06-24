@@ -97,8 +97,14 @@ class ListsService:
     def find_list_by_name(self, team_name: str, list_name: str):
         result = self.get_team_lists(team_name)
 
+        # 사용자가 Teams/SharePoint UI에서 보는 표시 이름을 가장 먼저 찾는다.
         for list_item in result["lists"]:
-            if list_item.get("display_name") == list_name or list_item.get("name") == list_name:
+            if list_item.get("display_name") == list_name:
+                return result["site_id"], list_item
+
+        # 표시 이름이 없을 때만 Graph 내부 이름을 사용한다.
+        for list_item in result["lists"]:
+            if list_item.get("name") == list_name:
                 return result["site_id"], list_item
 
         for list_item in result["lists"]:
@@ -180,8 +186,14 @@ class ListsService:
     def find_list_by_site_path(self, hostname: str, site_path: str, list_name: str):
         result = self.get_site_lists_by_path(hostname, site_path)
 
+        # 동일 문자열이 기존 List의 내부 이름과 새 List의 표시 이름에 동시에
+        # 존재할 수 있으므로 표시 이름 정확 일치를 우선한다.
         for list_item in result["lists"]:
-            if list_item.get("display_name") == list_name or list_item.get("name") == list_name:
+            if list_item.get("display_name") == list_name:
+                return result["site_id"], list_item
+
+        for list_item in result["lists"]:
+            if list_item.get("name") == list_name:
                 return result["site_id"], list_item
 
         for list_item in result["lists"]:

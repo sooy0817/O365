@@ -1,6 +1,6 @@
 import PayloadRenderer from "../../renderers/PayloadRenderer";
 
-export default function MessageList({ messages, loading }) {
+export default function MessageList({ messages, loading, onSelectClarification }) {
   return (
     <section className="messages">
       {messages.map((message, index) => (
@@ -19,7 +19,10 @@ export default function MessageList({ messages, loading }) {
               typeof message.content === "string" ? (
                 <div className="content">{message.content}</div>
               ) : (
-                <PayloadRenderer response={message.content} />
+                <PayloadRenderer
+                  response={message.content}
+                  onSelectClarification={onSelectClarification}
+                />
               )
             ) : (
               <div className="content">{message.content}</div>
@@ -39,4 +42,3 @@ export default function MessageList({ messages, loading }) {
     </section>
   );
 }
-

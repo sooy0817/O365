@@ -7,6 +7,9 @@ DATE_KEYS = {
     "contract_due_date",
     "delivery_due_date",
     "payment_due_date",
+    "bid_due_date",
+    "proposal_due_date",
+    "project_end_date",
 }
 
 

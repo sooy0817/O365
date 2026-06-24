@@ -91,11 +91,9 @@ function App() {
     }
   };
 
-  const sendMessage = async () => {
-    const trimmed = message.trim();
+  const submitMessage = async (rawMessage) => {
+    const trimmed = String(rawMessage ?? "").trim();
     if (!trimmed || loading) return;
-
-    setMessage("");
 
     const looksLikeAuthCode = /^[A-Za-z0-9_-]{10,}$/.test(trimmed);
 
@@ -149,6 +147,17 @@ function App() {
     }
   };
 
+  const sendMessage = async () => {
+    const currentMessage = message;
+    setMessage("");
+    await submitMessage(currentMessage);
+  };
+
+  const handleClarificationSelect = async (option) => {
+    if (!option?.label || loading) return;
+    await submitMessage(option.label);
+  };
+
   const handleKeyDown = (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -180,7 +189,11 @@ function App() {
 
       <main className="chat">
         <ChatHeader linkCode={linkCode} />
-        <MessageList messages={messages} loading={loading} />
+        <MessageList
+          messages={messages}
+          loading={loading}
+          onSelectClarification={handleClarificationSelect}
+        />
         <Composer
           message={message}
           loading={loading}

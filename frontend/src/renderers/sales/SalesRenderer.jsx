@@ -43,15 +43,15 @@ function CountList({ title, values }) {
 }
 
 function ProjectCard({ project }) {
+  const highlightFields = new Set(project.highlight_fields ?? []);
+
   return (
     <div className="dataItem salesProjectItem">
       <div className="salesProjectHeader">
         <div>
-          <div className="itemTitle">
-            {project.project_name || "사업명 미정"}
-          </div>
+          <div className="itemTitle">{project.project_name || "사업명 미정"}</div>
           <div className="itemSubtitle">
-            {project.customer_name || "고객사 미정"}
+            {project.customer_name || "고객명 미정"}
             {project.project_id ? ` · ID ${project.project_id}` : ""}
           </div>
         </div>
@@ -61,21 +61,45 @@ function ProjectCard({ project }) {
       </div>
 
       <div className="salesProjectGrid">
-        <Field label="담당자">{project.owner_name}</Field>
-        <Field label="계약 상태">{project.contract_status}</Field>
-        <Field label="계약 예정">{formatDate(project.contract_due_date)}</Field>
-        <Field label="납품 예정">{formatDate(project.delivery_due_date)}</Field>
-        <Field label="수금 예정">{formatDate(project.payment_due_date)}</Field>
-        <Field label="수금 상태">{project.payment_status}</Field>
-        <Field label="예상 매출">
-          {project.expected_amount != null
-            ? formatMoney(project.expected_amount)
-            : null}
+        <Field label="담당자" highlight={highlightFields.has("owner_name")}>
+          {project.owner_name}
         </Field>
-        <Field label="미수금">
+        <Field label="계약 상태" highlight={highlightFields.has("contract_status")}>
+          {project.contract_status}
+        </Field>
+        <Field label="계약 예정" highlight={highlightFields.has("contract_due_date")}>
+          {formatDate(project.contract_due_date)}
+        </Field>
+        <Field label="납품 예정" highlight={highlightFields.has("delivery_due_date")}>
+          {formatDate(project.delivery_due_date)}
+        </Field>
+        <Field label="수금 예정" highlight={highlightFields.has("payment_due_date")}>
+          {formatDate(project.payment_due_date)}
+        </Field>
+        <Field label="입찰 마감" highlight={highlightFields.has("bid_due_date")}>
+          {project.bid_due_date ? formatDate(project.bid_due_date) : "미등록"}
+        </Field>
+        <Field label="제안서 제출" highlight={highlightFields.has("proposal_due_date")}>
+          {project.proposal_due_date
+            ? formatDate(project.proposal_due_date)
+            : "미등록"}
+        </Field>
+        <Field label="프로젝트 종료" highlight={highlightFields.has("project_end_date")}>
+          {project.project_end_date
+            ? formatDate(project.project_end_date)
+            : "미등록"}
+        </Field>
+        <Field label="수금 상태" highlight={highlightFields.has("payment_status")}>
+          {project.payment_status}
+        </Field>
+        <Field label="예상 매출" highlight={highlightFields.has("expected_amount")}>
+          {project.expected_amount != null ? formatMoney(project.expected_amount) : null}
+        </Field>
+        <Field label="미수금" highlight={highlightFields.has("unpaid_amount")}>
           {project.unpaid_amount != null ? formatMoney(project.unpaid_amount) : null}
         </Field>
       </div>
+
       <Field label="다음 업무">{project.next_action}</Field>
     </div>
   );
@@ -87,9 +111,13 @@ export function SalesSummaryRenderer({ payload }) {
 
   if (owners.length > 0) {
     return (
-      <ResultCard badge="영업 분석" title={payload?.title || "담당자별 실적"}>
+      <ResultCard
+        badge="영업 분석"
+        title={payload?.title || "담당자별 실적"}
+        message={payload?.message}
+      >
         <div className="salesMetrics salesMetricsCompact">
-          <Metric label="담당자" value={data.total_owners ?? owners.length} />
+          <Metric label="담당자 수" value={data.total_owners ?? owners.length} />
         </div>
         <div className="genericList">
           {owners.map((owner, index) => (
@@ -109,7 +137,11 @@ export function SalesSummaryRenderer({ payload }) {
   }
 
   return (
-    <ResultCard badge="영업 분석" title={payload?.title || "영업 현황 요약"}>
+    <ResultCard
+      badge="영업 분석"
+      title={payload?.title || "영업 현황 요약"}
+      message={payload?.message}
+    >
       <div className="salesMetrics">
         <Metric label="전체 사업" value={data.total_projects} />
         <Metric label="예상 매출" value={data.total_expected_amount} money />
@@ -134,7 +166,11 @@ export function SalesPipelineRenderer({ payload }) {
   const stages = data.stages ?? [];
 
   return (
-    <ResultCard badge="영업 파이프라인" title={payload?.title || "사업 단계 현황"}>
+    <ResultCard
+      badge="영업 대시보드"
+      title={payload?.title || "사업 단계 현황"}
+      message={payload?.message}
+    >
       <div className="salesMetrics salesMetricsCompact">
         <Metric label="전체 사업" value={data.total_projects} />
       </div>
@@ -162,7 +198,11 @@ export function SalesProjectListRenderer({ payload }) {
   const projects = data.projects ?? [];
 
   return (
-    <ResultCard badge="영업 사업 목록" title={payload?.title || "사업 조회 결과"}>
+    <ResultCard
+      badge="영업 사업 목록"
+      title={payload?.title || "사업 조회 결과"}
+      message={payload?.message}
+    >
       <div className="salesResultCount">총 {data.count ?? projects.length}건</div>
       {data.total_unpaid_amount != null && (
         <div className="salesCallout">
@@ -187,7 +227,11 @@ export function SalesProjectDetailRenderer({ payload }) {
   const project = data.project;
 
   return (
-    <ResultCard badge="영업 사업 상세" title={payload?.title || "사업 상세 정보"}>
+    <ResultCard
+      badge="영업 사업 상세"
+      title={payload?.title || "사업 상세 정보"}
+      message={payload?.message}
+    >
       {!data.found || !project ? (
         <div className="empty">사업 정보를 찾지 못했습니다.</div>
       ) : (
@@ -202,7 +246,11 @@ export function SalesRecommendationsRenderer({ payload }) {
   const recommendations = data.recommendations ?? [];
 
   return (
-    <ResultCard badge="영업 추천" title={payload?.title || "영업 추천 업무"}>
+    <ResultCard
+      badge="영업 추천"
+      title={payload?.title || "영업 추천 업무"}
+      message={payload?.message}
+    >
       <div className="salesResultCount">총 {data.count ?? recommendations.length}건</div>
       {recommendations.length === 0 ? (
         <div className="empty">현재 추천할 업무가 없습니다.</div>
