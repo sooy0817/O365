@@ -59,6 +59,18 @@ class SalesService:
             next_month = date(start.year, start.month + 1, 1)
         return start, next_month - timedelta(days=1)
 
+    @staticmethod
+    def _quarter_range(base: date, offset: int = 0) -> tuple[date, date]:
+        quarter_index = base.year * 4 + (base.month - 1) // 3 + offset
+        year, quarter_zero = divmod(quarter_index, 4)
+        start_month = quarter_zero * 3 + 1
+        start = date(year, start_month, 1)
+        if start_month == 10:
+            next_quarter = date(year + 1, 1, 1)
+        else:
+            next_quarter = date(year, start_month + 3, 1)
+        return start, next_quarter - timedelta(days=1)
+
     def _resolve_range(
         self,
         date_from: str | None = None,
@@ -86,6 +98,14 @@ class SalesService:
             end = start + timedelta(days=6)
         elif period == "next_month":
             start, end = self._month_range(today, 1)
+        elif period == "last_month":
+            start, end = self._month_range(today, -1)
+        elif period == "this_quarter":
+            start, end = self._quarter_range(today)
+        elif period == "last_quarter":
+            start, end = self._quarter_range(today, -1)
+        elif period == "next_quarter":
+            start, end = self._quarter_range(today, 1)
         else:
             start, end = self._month_range(today)
         if start and end and start > end:

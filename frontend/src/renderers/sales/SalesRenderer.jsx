@@ -229,13 +229,42 @@ export function SalesRankingRenderer({ payload }) {
 
 export function SalesGroupSummaryRenderer({ payload }) {
   const data = payload?.data ?? {};
+  const legacyDepartments = (data.departments ?? []).map((item) => ({
+    group: item.department,
+    project_count: item.project_count,
+    business_amount: item.amount,
+  }));
+  const groups = data.groups ?? legacyDepartments;
+  const groupLabels = {
+    department: "부서",
+    owner_name: "담당자",
+    sales_stage: "사업 단계",
+    contract_status: "계약 상태",
+    collection_status: "수금 상태",
+    inspection_status: "검수 상태",
+    priority: "우선순위",
+    date: "날짜",
+  };
+  const groupLabel = groupLabels[data.group_by] ?? "구분";
   return (
-    <ResultCard badge="금액 분석" title={payload?.title || "부서별 매출"} message={payload?.message}>
+    <ResultCard badge="영업 분석" title={payload?.title || `${groupLabel}별 영업 현황`} message={payload?.message}>
+      <div className="salesMetrics">
+        <Metric label="대상 사업" value={data.total_projects ?? 0} />
+        <Metric label="그룹 수" value={groups.length} />
+      </div>
       <div className="genericList">
-        {(data.departments ?? []).map((department) => (
-          <div className="dataItem salesPipelineItem" key={department.department}>
-            <div><div className="itemTitle">{department.department}</div><div className="itemSubtitle">{department.project_count}건</div></div>
-            <strong>{formatMoney(department.amount)}</strong>
+        {groups.map((item, index) => (
+          <div className="dataItem salesPipelineItem" key={`${item.group ?? "미정"}-${index}`}>
+            <div>
+              <div className="itemTitle">{item.group ?? "미정"}</div>
+              <div className="itemSubtitle">{numberFormatter.format(Number(item.project_count) || 0)}건</div>
+            </div>
+            <div>
+              <strong>{formatMoney(item.business_amount)}</strong>
+              {item.uncollected_amount != null && (
+                <div className="itemSubtitle">미수 {formatMoney(item.uncollected_amount)}</div>
+              )}
+            </div>
           </div>
         ))}
       </div>

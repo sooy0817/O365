@@ -181,16 +181,50 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["payload"]["type"], "clarification_required")
         self.assertEqual(second["payload"]["type"], "sales_project_list")
         self.assertEqual(len(router.calls), 1)
-        self.assertEqual(len(sales.calls), 1)
-        self.assertEqual(len(sales.clarified_calls), 1)
-        self.assertEqual(
-            sales.clarified_calls[0]["target_tool"],
-            "filter_sales_projects",
+        self.assertEqual(len(sales.calls), 2)
+        self.assertEqual(len(sales.clarified_calls), 0)
+        self.assertIn('"deadline_type": "bid"', sales.calls[1]["user_message"])
+
+    async def test_sales_clarification_can_ask_a_second_question(self):
+        second_clarification = clarification_response()
+        second_clarification["payload"]["data"]["pending_clarification"][
+            "original_message"
+        ] = "특정 유형의 사업"
+        sales = FakeAgent([clarification_response(), second_clarification])
+        fallback = FakeAgent()
+        orchestrator = O365Orchestrator(
+            router=FakeRouter(),
+            calendar_agent=fallback,
+            general_agent=fallback,
+            todo_agent=fallback,
+            lists_agent=fallback,
+            sales_agent=sales,
+            notification_agent=fallback,
+            document_agent=fallback,
+            pending_clarification_store=PendingClarificationStore(),
+            clarification_resolver=FakeClarificationResolver(),
         )
-        self.assertEqual(
-            sales.clarified_calls[0]["arguments"]["deadline_type"],
-            "bid",
+
+        await orchestrator.run(
+            user_id="user",
+            user_message="선금 못 받은 사업 보여줘",
+            access_token="token",
+            conversation_id="conversation",
         )
+        response = await orchestrator.run(
+            user_id="user",
+            user_message="특정 유형의 사업",
+            access_token="token",
+            conversation_id="conversation",
+        )
+
+        self.assertEqual(response["payload"]["type"], "clarification_required")
+        pending, expired = orchestrator.pending_clarifications.get_with_status(
+            "WEB_TAB:conversation"
+        )
+        self.assertFalse(expired)
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending.original_message, "특정 유형의 사업")
 
 
 if __name__ == "__main__":

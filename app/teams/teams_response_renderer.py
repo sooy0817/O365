@@ -444,12 +444,24 @@ def _render_sales_ranking(payload: dict[str, Any]) -> str:
 
 def _render_sales_group_summary(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
-    lines = [f"**📊 {_title(payload, '부서별 매출 현황')}**", ""]
-    for index, item in enumerate((data.get("departments") or [])[:MAX_ITEMS], start=1):
+    legacy_groups = [
+        {
+            "group": item.get("department"),
+            "project_count": item.get("project_count"),
+            "business_amount": item.get("amount"),
+        }
+        for item in (data.get("departments") or [])
+    ]
+    groups = data.get("groups") or legacy_groups
+    lines = [f"**📊 {_title(payload, '그룹별 영업 현황')}**", ""]
+    lines.append(f"대상 사업: {_value(data.get('total_projects'), '0')}건")
+    lines.append("")
+    for index, item in enumerate(groups[:MAX_ITEMS], start=1):
         lines.append(
-            f"{index}. **{_value(item.get('department'), '미정')}** · "
-            f"{_value(item.get('project_count'), '0')}건 · {_money(item.get('amount'))}"
+            f"{index}. **{_value(item.get('group'), '미정')}** · "
+            f"{_value(item.get('project_count'), '0')}건 · {_money(item.get('business_amount'))}"
         )
+    _append_truncation(lines, len(groups))
     return "\n".join(lines)
 
 

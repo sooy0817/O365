@@ -24,7 +24,11 @@ PERIOD_LABELS = {
     "this_week": "이번 주",
     "next_week": "다음 주",
     "this_month": "이번 달",
+    "last_month": "지난 달",
     "next_month": "다음 달",
+    "this_quarter": "이번 분기",
+    "last_quarter": "지난 분기",
+    "next_quarter": "다음 분기",
 }
 
 SUMMARY_FIELD_LABELS = {

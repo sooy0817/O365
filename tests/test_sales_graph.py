@@ -115,6 +115,42 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(mode, "direct_group_engine")
 
+    async def test_followup_scope_merges_previous_filters_with_new_filters(self):
+        runner = SalesGraphRunner(
+            llm=None,
+            tool_router=None,
+            checkpointer=None,
+            prompt="",
+        )
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.SUMMARY,
+            intent=SalesExecutionIntent.SUMMARY,
+            response_mode=SalesResponseMode.SUMMARY,
+            arguments={"period": "this_month"},
+            continue_previous_scope=True,
+            confidence=1.0,
+            reason="follow-up",
+        )
+        state = SalesGraphState(
+            user_message="이번 달만",
+            thread_id="thread",
+            planning_context={
+                "previous_query_context": {
+                    "arguments": {"department": "솔루션영업팀"}
+                }
+            },
+            tools=[],
+            decision=decision,
+        )
+
+        merged = await runner.merge_previous_scope(state)
+
+        self.assertEqual(
+            merged.decision.arguments,
+            {"department": "솔루션영업팀", "period": "this_month"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

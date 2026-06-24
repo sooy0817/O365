@@ -1,3 +1,5 @@
+from datetime import date
+
 from app.sales.sales_service import SalesService
 
 
@@ -213,3 +215,21 @@ def test_get_sales_group_summary_groups_filtered_projects():
     assert result["group_by"] == "department"
     assert len(result["groups"]) == 2
     assert result["groups"][0]["group"] == "영업1팀"
+
+
+def test_resolve_range_supports_month_and_quarter_periods():
+    service = object.__new__(SalesService)
+    service._today = lambda: date(2026, 6, 24)
+
+    assert service._resolve_range(period="last_month") == (
+        date(2026, 5, 1),
+        date(2026, 5, 31),
+    )
+    assert service._resolve_range(period="this_quarter") == (
+        date(2026, 4, 1),
+        date(2026, 6, 30),
+    )
+    assert service._resolve_range(period="last_quarter") == (
+        date(2026, 1, 1),
+        date(2026, 3, 31),
+    )

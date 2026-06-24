@@ -5,10 +5,24 @@ from enum import Enum
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.agent.contracts import ClarificationOption
 from app.observability.langfuse_tracing import get_langchain_config
+from app.sales.sales_schema import (
+    COLLECTION_STATUS_VALUES,
+    CONTRACT_STATUS_VALUES,
+    INSPECTION_STATUS_VALUES,
+    SALES_STAGE_VALUES,
+)
+
+
+STATUS_VALUE_FIELDS = {
+    "sales_stage": SALES_STAGE_VALUES,
+    "contract_status": CONTRACT_STATUS_VALUES,
+    "collection_status": COLLECTION_STATUS_VALUES,
+    "inspection_status": INSPECTION_STATUS_VALUES,
+}
 
 
 class SalesToolName(str, Enum):
@@ -70,6 +84,17 @@ class SalesExecutionPlan(BaseModel):
     clarification_question: str | None = None
     clarification_options: list[ClarificationOption] = Field(default_factory=list)
     allow_free_text: bool = True
+    continue_previous_scope: bool = False
+
+    @field_validator("arguments", mode="before")
+    @classmethod
+    def normalize_null_arguments(cls, value):
+        return value or {}
+
+    @field_validator("missing_information", "clarification_options", mode="before")
+    @classmethod
+    def normalize_null_lists(cls, value):
+        return value or []
 
     @model_validator(mode="after")
     def validate_plan(self):
@@ -108,6 +133,13 @@ def build_sales_tool_router_prompt(planning_context: dict[str, Any]) -> str:
 
 실행 환경:
 {context_json}
+
+대화 연속성:
+- 실행 환경의 previous_query_context는 같은 대화에서 직전에 성공한 영업 조회 조건이다.
+- 사용자가 "이번 달만", "입찰 기준으로", "솔루션영업팀만", "금액은 1억 이상"처럼
+  직전 결과를 좁히거나 조건을 추가하면 continue_previous_scope=true로 설정한다.
+- 완전히 새로운 질문, "전체로 다시", "조건 초기화" 요청이면 continue_previous_scope=false로 설정한다.
+- 후속 요청일 때 현재 질문에서 새로 말한 조건만 arguments에 넣어도 된다. 그래프가 이전 조건과 AND로 병합한다.
 
 반환 규칙:
 1. 사용자의 질문을 intent, response_mode, arguments로 구조화한다.
@@ -149,11 +181,14 @@ arguments 규칙:
 - 같은 요청에서 period와 date_from/date_to와 within_days를 불필요하게 중복 지정하지 않는다.
 
 모호성 판단:
-- "진행중", "완료", "예정", "연체", "보류", "실패" 같은 상태 표현이
-  사업 단계 / 계약 상태 / 수금 상태 / 검수 상태 중 어느 필드인지 불명확하면 clarification이다.
+- 실제 상태값은 사업 단계={list(SALES_STAGE_VALUES)}, 계약 상태={list(CONTRACT_STATUS_VALUES)},
+  수금 상태={list(COLLECTION_STATUS_VALUES)}, 검수 상태={list(INSPECTION_STATUS_VALUES)}다.
+- 상태값이 한 필드에만 존재하면 그 필드로 바로 필터링한다. 예: "진행중"은 계약 상태,
+  "수행중"은 사업 단계, "연체"는 수금 상태다.
+- "완료"처럼 둘 이상의 필드에 실제로 존재하는 상태값만 clarification한다.
 - "마감 일정"이 입찰, 제안서 제출, 계약 예정, 프로젝트 종료 중 무엇인지 불명확하면 clarification이다.
 - "매출"이 사업금액인지 예상 수금액인지 불명확하면 clarification이다.
-- "전체 현황"을 요청했는데 사용자가 특정 상태만 보고 싶은지 전체 사업을 보는지 모호하면 clarification 가능하다.
+- "전체 영업 현황", "전체 사업"처럼 전체 범위를 명시하면 모든 사업을 뜻하므로 clarification 없이 실행한다.
 - clarification 옵션에는 필요하면 "전체 사업 보기"도 포함할 수 있다.
 
 title이나 최종 카드 문구는 만들지 말고 response_lead만 짧게 제안한다.
@@ -167,10 +202,6 @@ class SalesToolRouter:
     def __init__(self, llm: Any):
         self.classifier = llm.with_structured_output(
             SalesExecutionPlan,
-            method="function_calling",
-        )
-        self.ambiguity_reviewer = llm.with_structured_output(
-            SalesAmbiguityReview,
             method="function_calling",
         )
         self.clarification_writer = llm.with_structured_output(
@@ -201,13 +232,71 @@ class SalesToolRouter:
     @staticmethod
     def _status_scope_hint(user_message: str) -> str | None:
         normalized = "".join(user_message.split()).casefold()
-        ambiguous_status_words = ("진행중", "완료", "예정", "연체", "보류", "실패")
         field_keywords = ("사업단계", "단계", "계약상태", "계약", "수금상태", "수금", "검수상태", "검수")
-        if any(word in normalized for word in ambiguous_status_words) and not any(
-            word in normalized for word in field_keywords
+        if any(word in normalized for word in field_keywords):
+            return None
+        for value in sorted(
+            {item for values in STATUS_VALUE_FIELDS.values() for item in values},
+            key=len,
+            reverse=True,
         ):
-            return "상태 표현이 어느 필드 기준인지 확인이 필요합니다."
+            if value not in normalized:
+                continue
+            matching_fields = [
+                field for field, values in STATUS_VALUE_FIELDS.items() if value in values
+            ]
+            if len(matching_fields) > 1:
+                return "상태 표현이 어느 필드 기준인지 확인이 필요합니다."
+            return None
         return None
+
+    @staticmethod
+    def _normalize_unique_status(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        normalized_message = "".join(user_message.split()).casefold()
+        matched_value = None
+        matched_fields: list[str] = []
+        for value in sorted(
+            {item for values in STATUS_VALUE_FIELDS.values() for item in values},
+            key=len,
+            reverse=True,
+        ):
+            if value in normalized_message:
+                matched_value = value
+                matched_fields = [
+                    field for field, values in STATUS_VALUE_FIELDS.items() if value in values
+                ]
+                break
+        if matched_value is None or len(matched_fields) != 1:
+            return decision
+
+        field = matched_fields[0]
+        arguments = dict(decision.arguments or {})
+        for status_field in STATUS_VALUE_FIELDS:
+            if status_field != field and arguments.get(status_field) == matched_value:
+                arguments.pop(status_field, None)
+        arguments[field] = matched_value
+        decision.arguments = arguments
+
+        if decision.status == SalesPlanStatus.NEEDS_CLARIFICATION:
+            is_summary = "요약" in normalized_message and "보여" not in normalized_message
+            decision.status = SalesPlanStatus.READY
+            decision.tool_name = SalesToolName.SUMMARY if is_summary else SalesToolName.QUERY
+            decision.intent = (
+                SalesExecutionIntent.SUMMARY
+                if is_summary
+                else SalesExecutionIntent.PROJECT_LIST
+            )
+            decision.response_mode = (
+                SalesResponseMode.SUMMARY if is_summary else SalesResponseMode.LIST
+            )
+            decision.clarification_question = None
+            decision.clarification_options = []
+            decision.missing_information = []
+            decision.reason = f"'{matched_value}'은 {field}의 고유 상태값이므로 바로 필터링합니다."
+        return decision
 
     async def _review_ambiguity(
         self,
@@ -238,7 +327,9 @@ class SalesToolRouter:
 모호성을 해소할 수 있도록 자연스러운 질문 하나와 서로 겹치지 않는 선택지 2~5개를 만든다.
 상태가 모호하면 사업 단계 / 계약 상태 / 수금 상태 / 검수 상태처럼 필드 기준으로 묻는다.
 필요하면 전체 사업 보기도 선택지로 넣는다.
-arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 합칠 수 있는 인자만 넣는다.""",
+arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 합칠 수 있는 인자만 넣는다.
+"특정 유형", "더 자세히"처럼 다시 질문해야만 의미가 생기는 중간 선택지는 만들지 않는다.
+각 선택지는 즉시 실행 가능한 구체 조건이거나 "전체 사업"이어야 한다.""",
                     ),
                     (
                         "user",
@@ -268,41 +359,6 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
             decision.reason = ambiguity_hint
             return decision
 
-        review = await self.ambiguity_reviewer.ainvoke(
-            [
-                (
-                    "system",
-                    """너는 Sales Query Planner의 모호성 검토자다.
-사용자 질문에 서로 다른 필드 해석이나 계산 기준이 둘 이상 실제로 가능하면 needs_clarification=true다.
-clarification이 필요하면 질문과 2개 이상의 선택지를 만든다.
-반드시 SalesAmbiguityReview 구조만 반환한다.""",
-                ),
-                (
-                    "user",
-                    json.dumps(
-                        {
-                            "user_message": user_message,
-                            "selected_decision": decision.model_dump(mode="json"),
-                            "available_tools": tools,
-                        },
-                        ensure_ascii=False,
-                    ),
-                ),
-            ],
-            config=get_langchain_config(
-                tags=["sales-ambiguity-review"],
-                metadata={"component": "sales-ambiguity-review"},
-            ),
-        )
-        if not isinstance(review, SalesAmbiguityReview):
-            review = SalesAmbiguityReview.model_validate(review)
-        if not review.needs_clarification or not review.question or len(review.options) < 2:
-            return decision
-        decision.status = SalesPlanStatus.NEEDS_CLARIFICATION
-        decision.clarification_question = review.question
-        decision.clarification_options = review.options
-        decision.missing_information = review.missing_information
-        decision.reason = review.reason
         return decision
 
     @staticmethod
@@ -389,9 +445,9 @@ clarification이 필요하면 질문과 2개 이상의 선택지를 만든다.
     def _infer_group_by(user_message: str) -> tuple[str | None, str | None]:
         normalized = "".join(user_message.split())
         rules = (
-            (("부서별", "부서"), ("department", None)),
-            (("담당자별", "담당자"), ("owner_name", None)),
-            (("사업단계별", "단계별", "사업별"), ("sales_stage", None)),
+            (("부서별", "부서기준", "부서단위"), ("department", None)),
+            (("담당자별", "담당자기준", "담당자단위"), ("owner_name", None)),
+            (("사업단계별", "단계별", "사업단계기준"), ("sales_stage", None)),
             (("계약상태별", "계약상태"), ("contract_status", None)),
             (("수금상태별", "수금상태"), ("collection_status", None)),
             (("검수상태별", "검수상태"), ("inspection_status", None)),
@@ -440,6 +496,96 @@ clarification이 필요하면 질문과 2개 이상의 선택지를 만든다.
         decision.arguments = arguments
         return decision
 
+    def _normalize_date_scope(
+        self,
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        if decision.status != SalesPlanStatus.READY:
+            return decision
+        if decision.tool_name not in {
+            SalesToolName.SUMMARY,
+            SalesToolName.QUERY,
+            SalesToolName.FILTER,
+            SalesToolName.GROUP_SUMMARY,
+        }:
+            return decision
+
+        arguments = dict(decision.arguments)
+        generic_values = {"date", "day", "month", "날짜", "일자", "월"}
+        date_field = str(arguments.get("date_field") or "").strip()
+        group_date_field = str(arguments.get("group_date_field") or "").strip()
+        has_date_scope = any(
+            arguments.get(key) not in (None, "")
+            for key in ("date_from", "date_to", "period", "within_days")
+        )
+        needs_group_date = arguments.get("group_by") == "date" and (
+            not group_date_field or group_date_field in generic_values
+        )
+        needs_filter_date = has_date_scope and (
+            not date_field or date_field in generic_values
+        )
+        invalid_generic_date = date_field in generic_values
+
+        if not (needs_group_date or needs_filter_date or invalid_generic_date):
+            return decision
+
+        inferred = self._infer_date_field(user_message)
+        if inferred:
+            arguments["date_field"] = inferred
+            if arguments.get("group_by") == "date":
+                arguments["group_date_field"] = inferred
+            decision.arguments = arguments
+            return decision
+
+        # Generic monthly/quarterly sales summaries use contract due date as the
+        # default business timeline. Explicit phrases such as "입찰 기준" or
+        # "프로젝트 종료 기준" are inferred above and override this default.
+        arguments["date_field"] = "contract_due_date"
+        if arguments.get("group_by") == "date":
+            arguments["group_date_field"] = "contract_due_date"
+        decision.arguments = arguments
+        decision.reason = (
+            f"{decision.reason} 기간 기준이 명시되지 않아 계약 예정일을 기본 날짜로 적용했습니다."
+        )
+        return decision
+
+    @staticmethod
+    def _has_explicit_summary_scope(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> bool:
+        if decision.status != SalesPlanStatus.READY:
+            return False
+        normalized_message = "".join(user_message.split())
+        if "전체영업" in normalized_message or "전체사업" in normalized_message:
+            return True
+        if decision.tool_name != SalesToolName.SUMMARY:
+            return False
+        explicit_filter_keys = {
+            "owner_name",
+            "department",
+            "priority",
+            "business_amount_min",
+            "business_amount_max",
+        }
+        if any(
+            decision.arguments.get(key) not in (None, "", [])
+            for key in explicit_filter_keys
+        ):
+            return True
+        status_fields = {
+            "sales_stage": ("사업단계", "단계"),
+            "contract_status": ("계약상태",),
+            "collection_status": ("수금상태",),
+            "inspection_status": ("검수상태",),
+        }
+        return any(
+            decision.arguments.get(field) not in (None, "", [])
+            and any(keyword in normalized_message for keyword in keywords)
+            for field, keywords in status_fields.items()
+        )
+
     @staticmethod
     def _infer_date_field(user_message: str) -> str | None:
         field_keywords = [
@@ -475,6 +621,21 @@ clarification이 필요하면 질문과 2개 이상의 선택지를 만든다.
         )
         if not isinstance(result, SalesExecutionPlan):
             result = SalesExecutionPlan.model_validate(result)
-        reviewed = await self._review_ambiguity(user_message, result, planning_context)
-        reviewed = self._normalize_group_summary(user_message, reviewed)
+        result = self._normalize_unique_status(user_message, result)
+        normalized = self._normalize_group_summary(user_message, result)
+        normalized = self._normalize_date_scope(user_message, normalized)
+        # An explicit grouping phrase such as "부서별 요약" fully defines the
+        # requested aggregation. Treat omitted filters as "all projects".
+        if (
+            normalized.status != SalesPlanStatus.READY
+            or normalized.tool_name == SalesToolName.GROUP_SUMMARY
+            or self._has_explicit_summary_scope(user_message, normalized)
+        ):
+            reviewed = normalized
+        else:
+            reviewed = await self._review_ambiguity(
+                user_message,
+                normalized,
+                planning_context,
+            )
         return self._normalize_explicit_month(user_message, reviewed)

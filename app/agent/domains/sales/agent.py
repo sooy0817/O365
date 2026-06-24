@@ -33,6 +33,7 @@ class SalesAgent(ToolCallingDomainAgent):
         self.checkpointer = InMemorySaver()
         self.tool_router = SalesToolRouter(self.llm)
         self._columns_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._query_contexts: dict[str, dict[str, Any]] = {}
 
     def build_prompt(self) -> str:
         return build_sales_prompt()
@@ -122,6 +123,9 @@ class SalesAgent(ToolCallingDomainAgent):
                 access_token=access_token,
                 tools=tools,
             )
+            planning_context["previous_query_context"] = self._query_contexts.get(
+                thread_id
+            )
             runner = SalesGraphRunner(
                 llm=self.llm,
                 tool_router=self.tool_router,
@@ -129,12 +133,15 @@ class SalesAgent(ToolCallingDomainAgent):
                 prompt=self.build_prompt(),
                 domain_name=self.domain_name,
             )
-            return await runner.run(
+            response = await runner.run(
                 user_message=user_message,
                 thread_id=thread_id,
                 planning_context=planning_context,
                 tools=tools,
             )
+            if runner.last_query_context is not None:
+                self._query_contexts[thread_id] = runner.last_query_context
+            return response
         except Exception as error:
             print(f"[{self.domain_name.title()} Graph Error]", error)
             self.checkpointer = InMemorySaver()

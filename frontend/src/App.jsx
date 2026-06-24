@@ -33,11 +33,11 @@ const QUICK_PROMPT_GROUPS = [
   {
     title: "\uC601\uC5C5 \uD604\uD669",
     prompts: [
-      "\uC804\uCCB4 \uC601\uC5C5 \uD604\uD669 \uC694\uC57D\uD574\uC918",
-      "\uC774\uBC88 \uB2EC \uACC4\uC57D \uC608\uC815 \uC0AC\uC5C5 \uD604\uD669 \uC694\uC57D\uD574\uC918",
-      "\uC218\uD589\uC911\uC778 \uC0AC\uC5C5 \uD604\uD669 \uC694\uC57D\uD574\uC918",
-      "\uACC4\uC57D\uC0C1\uD0DC\uAC00 \uC9C4\uD589\uC911\uC778 \uC0AC\uC5C5\uB9CC \uBCF4\uC5EC\uC918",
-      "\uC0AC\uC5C5\uAE08\uC561\uC774 1\uC5B5 \uC774\uC0C1\uC778 \uC0AC\uC5C5 \uD604\uD669 \uC694\uC57D\uD574\uC918",
+      "전체 영업 현황 요약해줘",
+      "부서별 영업 현황 요약해줘",
+      "담당자별 사업금액 순위 보여줘",
+      "이번 달 계약 예정일 기준 영업 현황 요약해줘",
+      "이번 분기 계약 예정일 기준 영업 현황 요약해줘",
     ],
   },
   {
@@ -63,19 +63,19 @@ const QUICK_PROMPT_GROUPS = [
   {
     title: "\uB2F4\uB2F9\uC790\u00B7\uBD80\uC11C",
     prompts: [
-      "\uBC15\uB300\uB9AC \uB2F4\uB2F9 \uC0AC\uC5C5\uB9CC \uBCF4\uC5EC\uC918",
-      "\uC601\uC5C51\uD300 \uC0AC\uC5C5 \uD604\uD669 \uC694\uC57D\uD574\uC918",
-      "\uC601\uC5C52\uD300 \uC0AC\uC5C5\uB9CC \uBCF4\uC5EC\uC918",
-      "\uC6B0\uC120\uC21C\uC704\uAC00 \uB192\uC74C\uC778 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
+      "솔루션영업팀 영업 현황 요약해줘",
+      "솔루션영업팀 사업 중 사업금액 1억 이상인 건 보여줘",
+      "담당자별 사업금액 순위 보여줘",
+      "부서별 사업금액 현황 보여줘",
     ],
   },
   {
     title: "\uC870\uD569 \uC870\uAC74",
     prompts: [
-      "\uBC15\uB300\uB9AC \uB2F4\uB2F9 \uC0AC\uC5C5 \uC911 \uC774\uBC88 \uB2EC \uACC4\uC57D \uC608\uC815 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
-      "\uC9C4\uD589\uC911\uC778 \uC0AC\uC5C5 \uC911 \uC0AC\uC5C5\uAE08\uC561 1\uC5B5 \uC774\uC0C1\uC778 \uAC74 \uBCF4\uC5EC\uC918",
-      "\uC785\uCC30 \uB9C8\uAC10\uC774 \uC774\uBC88 \uB2EC\uC774\uBA74\uC11C \uC6B0\uC120\uC21C\uC704\uAC00 \uB192\uC74C\uC778 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
-      "\uC601\uC5C51\uD300 \uC0AC\uC5C5 \uC911 \uD504\uB85C\uC81D\uD2B8 \uC885\uB8CC\uAC00 \uC774\uBC88 \uB2EC\uC778 \uAC74 \uBCF4\uC5EC\uC918",
+      "계약상태가 진행중이고 사업금액 1억 이상인 사업 보여줘",
+      "사업단계가 수행중이고 우선순위가 높은 사업 보여줘",
+      "수금상태가 연체이고 사업금액 5천만 이상인 사업 보여줘",
+      "솔루션영업팀 사업 중 이번 달 프로젝트 종료 예정인 건 보여줘",
     ],
   },
   {

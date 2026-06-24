@@ -18,7 +18,7 @@ from app.agent.contracts import (
 )
 from app.agent.pending_action_store import PendingActionStore
 from app.agent.pending_clarification_store import PendingClarificationStore
-from app.observability.langfuse_tracing import trace_request
+from app.observability.langfuse_tracing import trace_request, trace_step
 
 
 class O365Orchestrator:
@@ -283,19 +283,51 @@ class O365Orchestrator:
                     if agent is None:
                         response = self._unsupported_domain_response(claimed.domain)
                     else:
-                        response = await agent.execute_clarified_request(
-                            user_id=user_id,
-                            access_token=access_token,
-                            target_tool=claimed.target_tool,
-                            arguments=arguments,
-                        )
-                        if not response.get("success"):
-                            response = await agent.run(
-                                user_id=user_id,
-                                user_message=clarified_message,
-                                access_token=access_token,
-                                thread_id=conversation_key,
-                            )
+                        with trace_step(
+                            name="clarification-reentry",
+                            input_data={
+                                "original_message": claimed.original_message,
+                                "answer": user_message,
+                            },
+                            metadata={
+                                "component": "clarification-reentry",
+                                "thread_id": conversation_key,
+                                "domain": claimed.domain.value,
+                                "target_tool": claimed.target_tool,
+                                "selected_option_id": resolution.selected_option_id,
+                                "selected_label": selected.label if selected else None,
+                                "argument_keys": sorted(arguments.keys()),
+                                "arguments": arguments,
+                                "execution_path": (
+                                    "sales_graph" if claimed.domain == AgentDomain.SALES else "direct_tool"
+                                ),
+                            },
+                            tags=["clarification", "reentry"],
+                        ) as reentry_trace:
+                            if claimed.domain == AgentDomain.SALES:
+                                # Sales clarification can be multi-step. Re-enter the graph so an
+                                # underspecified choice can produce another clarification question.
+                                response = await agent.run(
+                                    user_id=user_id,
+                                    user_message=clarified_message,
+                                    access_token=access_token,
+                                    thread_id=conversation_key,
+                                )
+                            else:
+                                response = await agent.execute_clarified_request(
+                                    user_id=user_id,
+                                    access_token=access_token,
+                                    target_tool=claimed.target_tool,
+                                    arguments=arguments,
+                                )
+                                if not response.get("success"):
+                                    response = await agent.run(
+                                        user_id=user_id,
+                                        user_message=clarified_message,
+                                        access_token=access_token,
+                                        thread_id=conversation_key,
+                                    )
+                            reentry_trace.update(output=self._trace_output(response))
                         response = self._annotate_clarified_response(
                             response=response,
                             original_message=claimed.original_message,
@@ -535,7 +567,10 @@ class O365Orchestrator:
         payload = annotated.get("payload") or {}
         existing_message = str(payload.get("message") or "").strip()
 
-        if target_tool == "get_sales_summary":
+        if payload.get("type") == "clarification_required":
+            return response
+
+        if target_tool == "get_sales_summary" and payload.get("type") == "sales_summary":
             payload["title"] = f"{selected_text} 기준 영업 현황 요약"
             prefix = (
                 f"'{original_text}' 요청에서 '{selected_text}' 기준을 선택해 조회한 결과입니다. "

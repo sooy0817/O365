@@ -1,5 +1,6 @@
 import unittest
 
+from app.agent.contracts import ClarificationOption
 from app.agent.domains.sales.tool_router import (
     SalesExecutionIntent,
     SalesExecutionPlan,
@@ -70,6 +71,109 @@ class SalesToolRouterTests(unittest.TestCase):
         self.assertEqual(normalized.tool_name, SalesToolName.GROUP_SUMMARY)
         self.assertEqual(normalized.response_mode, SalesResponseMode.GROUP_SUMMARY)
         self.assertEqual(normalized.arguments["group_by"], "department")
+
+    def test_plain_department_filter_is_not_mistaken_for_grouping(self):
+        router = object.__new__(SalesToolRouter)
+        self.assertEqual(router._infer_group_by("영업1팀 부서 사업 보여줘"), (None, None))
+        self.assertEqual(
+            router._infer_group_by("부서별 영업 현황 요약"),
+            ("department", None),
+        )
+
+    def test_generic_month_date_uses_contract_due_date_default(self):
+        router = object.__new__(SalesToolRouter)
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.SUMMARY,
+            intent=SalesExecutionIntent.SUMMARY,
+            response_mode=SalesResponseMode.SUMMARY,
+            arguments={
+                "department": "솔루션영업팀",
+                "period": "this_month",
+                "date_field": "date",
+            },
+            confidence=1.0,
+            reason="test",
+        )
+
+        normalized = router._normalize_date_scope("이번 달", decision)
+
+        self.assertEqual(normalized.status, SalesPlanStatus.READY)
+        self.assertEqual(normalized.arguments["date_field"], "contract_due_date")
+
+    def test_explicit_department_summary_scope_does_not_require_more_scope(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.SUMMARY,
+            intent=SalesExecutionIntent.SUMMARY,
+            response_mode=SalesResponseMode.SUMMARY,
+            arguments={"department": "솔루션영업팀"},
+            confidence=1.0,
+            reason="test",
+        )
+
+        self.assertTrue(
+            SalesToolRouter._has_explicit_summary_scope(
+                "솔루션영업팀의 영업 현황을 요약해줘",
+                decision,
+            )
+        )
+
+    def test_explicit_total_sales_summary_is_a_complete_scope(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.SUMMARY,
+            intent=SalesExecutionIntent.SUMMARY,
+            response_mode=SalesResponseMode.SUMMARY,
+            arguments={},
+            confidence=1.0,
+            reason="test",
+        )
+
+        self.assertTrue(
+            SalesToolRouter._has_explicit_summary_scope(
+                "전체 영업 현황 요약해줘",
+                decision,
+            )
+        )
+
+    def test_null_arguments_from_llm_are_normalized_to_empty_dict(self):
+        plan = SalesExecutionPlan.model_validate(
+            {
+                "status": "READY",
+                "tool_name": "query_sales_projects",
+                "intent": "project_list",
+                "response_mode": "list",
+                "arguments": None,
+                "confidence": 1.0,
+                "reason": "test",
+            }
+        )
+        self.assertEqual(plan.arguments, {})
+
+    def test_unique_contract_status_skips_clarification_and_keeps_amount_filter(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.NEEDS_CLARIFICATION,
+            tool_name=SalesToolName.QUERY,
+            arguments={"business_amount_min": 100_000_000},
+            confidence=0.8,
+            reason="ambiguous",
+            clarification_question="어떤 상태인가요?",
+            clarification_options=[
+                ClarificationOption(id="stage", label="사업 단계"),
+                ClarificationOption(id="contract", label="계약 상태"),
+            ],
+        )
+
+        normalized = SalesToolRouter._normalize_unique_status(
+            "진행중인 사업 중 사업금액 1억 이상인 건 보여줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.status, SalesPlanStatus.READY)
+        self.assertEqual(normalized.tool_name, SalesToolName.QUERY)
+        self.assertEqual(normalized.arguments["contract_status"], "진행중")
+        self.assertEqual(normalized.arguments["business_amount_min"], 100_000_000)
 
 
 if __name__ == "__main__":

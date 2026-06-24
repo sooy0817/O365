@@ -47,6 +47,7 @@ class SalesGraphRunner:
         self.checkpointer = checkpointer
         self.prompt = prompt
         self.domain_name = domain_name
+        self.last_query_context: dict[str, Any] | None = None
 
     async def run(
         self,
@@ -63,6 +64,7 @@ class SalesGraphRunner:
             tools=tools,
         )
         state = await self.plan_sales_query(state)
+        state = await self.merge_previous_scope(state)
         early = await self.check_plan_result(state)
         if early is not None:
             return early
@@ -173,6 +175,36 @@ class SalesGraphRunner:
                     "error": "unsupported_sales_request",
                 }
         return None
+
+    async def merge_previous_scope(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        previous = state.planning_context.get("previous_query_context") or {}
+        previous_arguments = dict(previous.get("arguments") or {})
+        should_merge = bool(
+            decision
+            and decision.continue_previous_scope
+            and previous_arguments
+        )
+        with trace_step(
+            name="sales-merge-previous-scope",
+            metadata={
+                "component": "sales-followup-scope",
+                "thread_id": state.thread_id,
+                "continue_previous_scope": (
+                    decision.continue_previous_scope if decision else False
+                ),
+                "previous_filter_keys": sorted(previous_arguments.keys()),
+                "new_filter_keys": sorted((decision.arguments or {}).keys()) if decision else [],
+                "merged": should_merge,
+            },
+            tags=["sales", "graph", "followup-scope"],
+        ) as trace:
+            if should_merge and decision is not None:
+                merged = {**previous_arguments, **dict(decision.arguments or {})}
+                decision.arguments = merged
+                state.decision = decision
+                trace.update(output={"merged_arguments": merged})
+        return state
 
     async def select_execution_target(self, state: SalesGraphState) -> SalesGraphState:
         decision = state.decision
@@ -501,6 +533,13 @@ class SalesGraphRunner:
             tags=["sales", "graph"],
         ):
             state.final_response = final
+            if final.get("success") and isinstance(state.query_spec, dict):
+                self.last_query_context = {
+                    "tool_name": state.query_spec.get("tool_name"),
+                    "intent": state.query_spec.get("intent"),
+                    "response_mode": state.query_spec.get("response_mode"),
+                    "arguments": dict(state.query_spec.get("arguments") or {}),
+                }
         return final
 
     @staticmethod
