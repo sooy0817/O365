@@ -199,6 +199,26 @@ class SalesToolRouterTests(unittest.TestCase):
         self.assertEqual(normalized.response_mode, SalesResponseMode.LIST)
         self.assertNotIn("group_by", normalized.arguments)
 
+    def test_unpaid_installment_request_is_normalized_to_query_filters(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.QUERY,
+            intent=SalesExecutionIntent.PROJECT_LIST,
+            response_mode=SalesResponseMode.LIST,
+            arguments={},
+            confidence=0.9,
+            reason="test",
+        )
+
+        normalized = SalesToolRouter._normalize_installment_scope(
+            "선금 못 받은 사업 보여줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.tool_name, SalesToolName.QUERY)
+        self.assertEqual(normalized.arguments["installment_type"], "advance")
+        self.assertTrue(normalized.arguments["uncollected_only"])
+
 
 if __name__ == "__main__":
     unittest.main()

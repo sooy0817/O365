@@ -572,6 +572,8 @@ class SalesGraphRunner:
             "owner_name",
             "department",
             "priority",
+            "installment_type",
+            "uncollected_only",
             "date_field",
             "date_from",
             "date_to",

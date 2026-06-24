@@ -100,6 +100,14 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(normalized["date_field"], "bid_due_date")
         self.assertEqual(normalized["within_days"], 3)
 
+    def test_normalize_query_scope_keeps_installment_filters(self):
+        normalized = SalesGraphRunner._normalize_query_arguments(
+            {"installment_type": "advance", "uncollected_only": True}
+        )
+
+        self.assertEqual(normalized["installment_type"], "advance")
+        self.assertTrue(normalized["uncollected_only"])
+
     def test_group_summary_execution_mode_is_selected(self):
         decision = SalesExecutionPlan(
             status=SalesPlanStatus.READY,

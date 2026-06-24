@@ -107,6 +107,77 @@ def test_filter_sales_projects_still_applies_and_logic():
     assert result["projects"][0]["project_id"] == "A"
 
 
+def test_query_sales_projects_filters_unpaid_advance_projects():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "ADV-1",
+            "project_name": "선금 미수 사업",
+            "owner_name": "김대리",
+            "department": "영업1팀",
+            "project_type": "구축",
+            "memo": "",
+            "sales_stage": "수행중",
+            "contract_status": "진행중",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "priority": "높음",
+            "business_amount": 100000000,
+            "advance_rate": 30,
+            "advance_due_date": "2026-06-20",
+            "advance_collected_date": None,
+        },
+        {
+            "project_id": "ADV-2",
+            "project_name": "선금 수금 완료 사업",
+            "owner_name": "김대리",
+            "department": "영업1팀",
+            "project_type": "구축",
+            "memo": "",
+            "sales_stage": "수행중",
+            "contract_status": "진행중",
+            "collection_status": "수금완료",
+            "inspection_status": "미검수",
+            "priority": "높음",
+            "business_amount": 120000000,
+            "advance_rate": 30,
+            "advance_due_date": "2026-06-20",
+            "advance_collected_date": "2026-06-18",
+        },
+        {
+            "project_id": "ADV-3",
+            "project_name": "선금 없는 사업",
+            "owner_name": "김대리",
+            "department": "영업1팀",
+            "project_type": "구축",
+            "memo": "",
+            "sales_stage": "수행중",
+            "contract_status": "진행중",
+            "collection_status": "수금전",
+            "inspection_status": "미검수",
+            "priority": "높음",
+            "business_amount": 90000000,
+            "advance_rate": 0,
+            "advance_due_date": None,
+            "advance_collected_date": None,
+        },
+    ]
+
+    result = service.query_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        installment_type="advance",
+        uncollected_only=True,
+        top=20,
+    )
+
+    assert result["count"] == 1
+    assert result["projects"][0]["project_id"] == "ADV-1"
+    assert result["filters"]["installment_type"] == "advance"
+    assert result["filters"]["uncollected_only"] is True
+
+
 def test_get_sales_summary_supports_date_and_amount_filters():
     service = SalesService("test-token")
     service._projects = lambda *args, **kwargs: [

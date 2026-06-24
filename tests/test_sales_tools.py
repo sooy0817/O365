@@ -28,6 +28,17 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeSalesService.captured_query_kwargs["top"], 20)
         self.assertNotIn("top", {k: v for k, v in FakeSalesService.captured_query_kwargs.items() if v == 500 and k == "top"})
 
+    async def test_query_sales_projects_tool_passes_installment_filters(self):
+        with patch("app.agent.tools.sales_tools.SalesService", FakeSalesService):
+            from app.agent.tools.sales_tools import create_sales_tools
+
+            tools = create_sales_tools("token")
+            query_tool = next(tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects")
+            await query_tool.ainvoke({"installment_type": "advance", "uncollected_only": True})
+
+        self.assertEqual(FakeSalesService.captured_query_kwargs["installment_type"], "advance")
+        self.assertTrue(FakeSalesService.captured_query_kwargs["uncollected_only"])
+
 
 if __name__ == "__main__":
     unittest.main()

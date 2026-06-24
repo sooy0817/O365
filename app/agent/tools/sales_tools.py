@@ -529,6 +529,8 @@ def create_sales_tools(access_token: str):
         owner_name: str | None = None,
         department: str | None = None,
         priority: str | None = None,
+        installment_type: str | None = None,
+        uncollected_only: bool = False,
         date_field: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -549,6 +551,8 @@ def create_sales_tools(access_token: str):
             owner_name=owner_name,
             department=department,
             priority=priority,
+            installment_type=installment_type,
+            uncollected_only=uncollected_only,
             date_field=date_field,
             date_from=date_from,
             date_to=date_to,
@@ -568,6 +572,7 @@ def create_sales_tools(access_token: str):
                 "owner_name": owner_name,
                 "department": department,
                 "priority": priority,
+                f"{installment_type}_due_date" if installment_type else "": installment_type,
                 date_field or "": date_field,
                 "business_amount": business_amount_min
                 if business_amount_min is not None

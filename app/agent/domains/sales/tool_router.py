@@ -485,6 +485,34 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         decision.arguments = arguments
         return decision
 
+    @staticmethod
+    def _normalize_installment_scope(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        if decision.status != SalesPlanStatus.READY:
+            return decision
+
+        normalized = "".join(user_message.split())
+        arguments = dict(decision.arguments or {})
+        installment_type = None
+        if "선금" in normalized:
+            installment_type = "advance"
+        elif "중도금" in normalized:
+            installment_type = "interim"
+        elif "잔금" in normalized:
+            installment_type = "balance"
+
+        unpaid_cues = ("못받", "못 받은", "미수", "안들어", "안 들어", "수금안", "수금 안")
+        if installment_type and any(cue in normalized for cue in unpaid_cues):
+            arguments["installment_type"] = installment_type
+            arguments["uncollected_only"] = True
+            decision.tool_name = SalesToolName.QUERY
+            decision.intent = SalesExecutionIntent.PROJECT_LIST
+            decision.response_mode = SalesResponseMode.LIST
+            decision.arguments = arguments
+        return decision
+
     def _normalize_group_summary(
         self,
         user_message: str,
@@ -648,6 +676,7 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         if not isinstance(result, SalesExecutionPlan):
             result = SalesExecutionPlan.model_validate(result)
         result = self._normalize_unique_status(user_message, result)
+        result = self._normalize_installment_scope(user_message, result)
         result = self._normalize_response_intent(user_message, result)
         normalized = self._normalize_group_summary(user_message, result)
         normalized = self._normalize_date_scope(user_message, normalized)

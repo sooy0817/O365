@@ -231,6 +231,8 @@ class SalesService:
         owner_name: str | None = None,
         department: str | None = None,
         priority: str | None = None,
+        installment_type: str | None = None,
+        uncollected_only: bool = False,
         date_field: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -284,10 +286,19 @@ class SalesService:
                 continue
             if business_amount_max is not None and amount > business_amount_max:
                 continue
+            if installment_type:
+                rate = self._to_number(project.get(f"{installment_type}_rate"))
+                collected_date = project.get(f"{installment_type}_collected_date")
+                if rate <= 0:
+                    continue
+                if uncollected_only and collected_date:
+                    continue
             matched.append(project)
 
         return matched, {
             **active_filters,
+            "installment_type": installment_type,
+            "uncollected_only": uncollected_only if installment_type else None,
             "date_field": date_field,
             "date_from": start.isoformat() if start else None,
             "date_to": end.isoformat() if end else None,
@@ -796,6 +807,8 @@ class SalesService:
         owner_name: str | None = None,
         department: str | None = None,
         priority: str | None = None,
+        installment_type: str | None = None,
+        uncollected_only: bool = False,
         date_field: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -834,6 +847,8 @@ class SalesService:
             owner_name=owner_name,
             department=department,
             priority=priority,
+            installment_type=installment_type,
+            uncollected_only=uncollected_only,
             date_field=date_field,
             date_from=date_from,
             date_to=date_to,
@@ -899,6 +914,8 @@ class SalesService:
         owner_name: str | None = None,
         department: str | None = None,
         priority: str | None = None,
+        installment_type: str | None = None,
+        uncollected_only: bool = False,
         date_field: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -919,6 +936,8 @@ class SalesService:
             owner_name=owner_name,
             department=department,
             priority=priority,
+            installment_type=installment_type,
+            uncollected_only=uncollected_only,
             date_field=date_field,
             date_from=date_from,
             date_to=date_to,
