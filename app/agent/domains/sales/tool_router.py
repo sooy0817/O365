@@ -105,7 +105,7 @@ class SalesExecutionPlan(BaseModel):
                 raise ValueError("Ready plan requires intent and response_mode")
         if self.status == SalesPlanStatus.NEEDS_CLARIFICATION:
             if self.tool_name is None:
-                raise ValueError("Clarification requires a target tool")
+                self.tool_name = SalesToolName.QUERY
             if not self.clarification_question:
                 raise ValueError("Clarification requires a question")
             if len(self.clarification_options) < 2:
@@ -513,6 +513,58 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
             decision.arguments = arguments
         return decision
 
+    @staticmethod
+    def _normalize_specific_project_field_lookup(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        normalized = "".join(user_message.split())
+        if not any(cue in normalized for cue in ("알려줘", "보여줘", "조회해줘")):
+            return decision
+        if any(
+            cue in normalized
+            for cue in ("전체", "현황", "요약", "목록", "부서별", "담당자별", "상태별")
+        ):
+            return decision
+
+        field_keywords = (
+            "사업금액",
+            "입찰마감일",
+            "제안서제출일",
+            "계약예정일",
+            "프로젝트종료일",
+            "담당자",
+            "계약상태",
+            "수금상태",
+        )
+        if not any(keyword in normalized for keyword in field_keywords):
+            return decision
+
+        match = re.search(
+            r"(.+?)(?:의|에대한)\s*(?:사업금액|입찰마감일|제안서제출일|계약예정일|프로젝트종료일|담당자|계약상태|수금상태)",
+            normalized,
+        )
+        if match is None:
+            return decision
+
+        keyword = match.group(1).strip(" ?")
+        if len(keyword) < 2:
+            return decision
+
+        arguments = dict(decision.arguments or {})
+        arguments["keyword"] = keyword
+        arguments["top"] = arguments.get("top") or 5
+        decision.status = SalesPlanStatus.READY
+        decision.tool_name = SalesToolName.QUERY
+        decision.intent = SalesExecutionIntent.PROJECT_LIST
+        decision.response_mode = SalesResponseMode.LIST
+        decision.arguments = arguments
+        decision.clarification_question = None
+        decision.clarification_options = []
+        decision.missing_information = []
+        decision.reason = f"'{keyword}'를 특정 사업 키워드로 보고 관련 필드를 조회합니다."
+        return decision
+
     def _normalize_group_summary(
         self,
         user_message: str,
@@ -677,6 +729,7 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
             result = SalesExecutionPlan.model_validate(result)
         result = self._normalize_unique_status(user_message, result)
         result = self._normalize_installment_scope(user_message, result)
+        result = self._normalize_specific_project_field_lookup(user_message, result)
         result = self._normalize_response_intent(user_message, result)
         normalized = self._normalize_group_summary(user_message, result)
         normalized = self._normalize_date_scope(user_message, normalized)
