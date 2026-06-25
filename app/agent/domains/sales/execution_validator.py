@@ -24,6 +24,7 @@ QUERY_ALLOWED_KEYS = {
     "date_from",
     "date_to",
     "period",
+    "period_label",
     "within_days",
     "business_amount_min",
     "business_amount_max",
@@ -46,6 +47,7 @@ SUMMARY_ALLOWED_KEYS = {
     "date_from",
     "date_to",
     "period",
+    "period_label",
     "within_days",
     "business_amount_min",
     "business_amount_max",
@@ -101,6 +103,13 @@ VALID_PERIODS = {
     "next_week",
     "this_month",
     "next_month",
+    "last_month",
+    "this_quarter",
+    "next_quarter",
+    "last_quarter",
+    "this_year",
+    "next_year",
+    "last_year",
 }
 
 

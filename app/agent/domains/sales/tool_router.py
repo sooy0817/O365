@@ -107,6 +107,29 @@ def build_sales_tool_router_prompt(planning_context: dict[str, Any]) -> str:
 - 사용자가 "이번 달만", "입찰 기준으로", "솔루션영업팀만", "금액은 1억 이상"처럼
   직전 결과를 좁히거나 조건을 추가하면 continue_previous_scope=true로 설정한다.
 - 완전히 새로운 질문, "전체로 다시", "조건 초기화" 요청이면 continue_previous_scope=false로 설정한다.
+직전 결과를 좁히거나 조건을 추가하는 경우라도, 사용자가 직전 결과를 참조한다는 표현이 명확할 때만 continue_previous_scope=true로 설정한다.
+
+true는 다음과 같은 참조어가 있을 때만 허용한다:
+- 그중
+- 거기서
+- 방금 결과
+- 위 결과
+- 이전 조건
+- 그 조건 그대로
+- 여기서
+- 이어서
+- 더 좁혀서
+- 방금 목록에서
+
+다음 요청은 항상 continue_previous_scope=false다:
+- 전체 영업 현황 요약
+- 전체 현황
+- 영업 요약
+- 대시보드
+- 사업 단계별 현황
+- 계약 상태별 현황
+- 담당자별 실적
+- 이번 달/이번 주/오늘 등 새 기간이 명시된 독립 질문
 - 후속 요청일 때 현재 질문에서 새로 말한 조건만 arguments에 넣어도 된다. 그래프가 이전 조건과 AND로 병합한다.
 
 반환 규칙:

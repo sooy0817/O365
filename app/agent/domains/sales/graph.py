@@ -9,6 +9,7 @@ from app.agent.domains.sales.execution_validator import SalesExecutionValidator
 from app.agent.domains.sales.semantic_intent_planner import SalesSemanticIntentPlanner
 from app.agent.domains.sales.sales_slot_extractor import SalesSlotExtractor
 from app.agent.domains.sales.clarification_builder import SalesClarificationBuilder
+from app.agent.domains.sales.temporal_resolver import SalesTemporalResolver
 from app.agent.contracts import ClarificationOption
 from app.agent.domains.sales.execution_plan import (
     SalesExecutionIntent,
@@ -22,6 +23,10 @@ from app.agent.domains.sales.tool_router import SalesToolRouter
 from app.observability.langfuse_tracing import get_langchain_config, trace_step
 
 
+NO_PREVIOUS_SCOPE_MERGE_TOOLS = {
+    "get_sales_summary",
+}
+
 @dataclass
 class SalesGraphState:
     user_message: str
@@ -31,6 +36,7 @@ class SalesGraphState:
     semantic_frame: dict[str, Any] = field(default_factory=dict)
     intent_frame: dict[str, Any] = field(default_factory=dict)
     slot_frame: dict[str, Any] = field(default_factory=dict)
+    temporal_frame: dict[str, Any] = field(default_factory=dict)
     decision: SalesExecutionPlan | None = None
     selected_tools: list[object] = field(default_factory=list)
     execution_mode: str | None = None
@@ -62,6 +68,7 @@ class SalesGraphRunner:
         self.last_query_context: dict[str, Any] | None = None
         self.intent_planner = SalesSemanticIntentPlanner(llm)
         self.slot_extractor = SalesSlotExtractor(llm)
+        self.temporal_resolver = SalesTemporalResolver()
         self.clarification_builder = SalesClarificationBuilder(llm)
         self.execution_validator = SalesExecutionValidator()
 
@@ -81,8 +88,8 @@ class SalesGraphRunner:
         )
         state = await self.understand_question(state)
         state = await self.extract_sales_slots(state)
+        state = await self.resolve_temporal_scope(state)
         state = await self.build_clarification_if_needed(state)
-        state = await self.map_semantic_intent(state)
         state = await self.map_semantic_intent(state)
         state = await self.validate_execution_plan(state)
         state = await self.plan_sales_query(state)
@@ -199,9 +206,42 @@ class SalesGraphRunner:
         return state
 
 
+    async def resolve_temporal_scope(self, state: SalesGraphState) -> SalesGraphState:
+        slot_frame = dict(state.slot_frame or {})
+        temporal_scope = dict(slot_frame.get("temporal_scope") or {})
+        with trace_step(
+            name="sales-resolve-temporal-scope",
+            input_data={"temporal_scope": temporal_scope},
+            metadata={
+                "component": "sales-temporal-resolver",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "temporal-resolver"],
+        ) as trace:
+            resolved = self.temporal_resolver.resolve(temporal_scope)
+            state.temporal_frame = {"temporal_scope": resolved}
+            slot_frame["temporal_scope"] = resolved
+            state.slot_frame = slot_frame
+            trace.update(
+                output={
+                    "period": resolved.get("period"),
+                    "date_from": resolved.get("date_from"),
+                    "date_to": resolved.get("date_to"),
+                    "period_label": resolved.get("period_label"),
+                    "temporal_scope": resolved,
+                }
+            )
+        return state
+
+
     async def build_clarification_if_needed(self, state: SalesGraphState) -> SalesGraphState:
         intent_frame = state.intent_frame or {}
         slot_frame = state.slot_frame or {}
+        temporal_scope = dict(
+            (state.temporal_frame or {}).get("temporal_scope")
+            or slot_frame.get("temporal_scope")
+            or {}
+        )
 
         needs_clarification = (
             intent_frame.get("intent") == "clarification"
@@ -212,6 +252,7 @@ class SalesGraphRunner:
             state.semantic_frame = {
                 **intent_frame,
                 **slot_frame,
+                "temporal_scope": temporal_scope,
                 "clarification_question": None,
                 "clarification_options": [],
             }
@@ -219,7 +260,7 @@ class SalesGraphRunner:
 
         current_arguments = {
             **dict(slot_frame.get("filters") or {}),
-            **dict(slot_frame.get("temporal_scope") or {}),
+            **temporal_scope,
         }
 
         with trace_step(
@@ -245,6 +286,7 @@ class SalesGraphRunner:
             state.semantic_frame = {
                 **intent_frame,
                 **slot_frame,
+                "temporal_scope": temporal_scope,
                 "clarification_question": clarification_plan.clarification_question,
                 "clarification_options": [
                     option.model_dump()
@@ -358,15 +400,35 @@ class SalesGraphRunner:
                 }
         return None
 
+
     async def merge_previous_scope(self, state: SalesGraphState) -> SalesGraphState:
         decision = state.decision
         previous = state.planning_context.get("previous_query_context") or {}
         previous_arguments = dict(previous.get("arguments") or {})
+
+        if decision and decision.tool_name in NO_PREVIOUS_SCOPE_MERGE_TOOLS:
+            with trace_step(
+                name="sales-merge-previous-scope",
+                metadata={
+                    "component": "sales-followup-scope",
+                    "thread_id": state.thread_id,
+                    "continue_previous_scope": decision.continue_previous_scope,
+                    "previous_filter_keys": sorted(previous_arguments.keys()),
+                    "new_filter_keys": sorted((decision.arguments or {}).keys()),
+                    "merged": False,
+                    "skip_reason": "tool_does_not_accept_previous_scope",
+                },
+                tags=["sales", "graph", "followup-scope"],
+            ) as trace:
+                trace.update(output={"merged_arguments": decision.arguments or {}})
+            return state
+
         should_merge = bool(
             decision
             and decision.continue_previous_scope
             and previous_arguments
         )
+
         with trace_step(
             name="sales-merge-previous-scope",
             metadata={
@@ -386,6 +448,9 @@ class SalesGraphRunner:
                 decision.arguments = merged
                 state.decision = decision
                 trace.update(output={"merged_arguments": merged})
+            else:
+                trace.update(output={"merged_arguments": decision.arguments or {} if decision else {}})
+
         return state
 
     async def select_execution_target(self, state: SalesGraphState) -> SalesGraphState:

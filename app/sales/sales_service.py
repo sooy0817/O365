@@ -108,6 +108,12 @@ class SalesService:
             start, end = self._quarter_range(today, -1)
         elif period == "next_quarter":
             start, end = self._quarter_range(today, 1)
+        elif period == "this_year":
+            start, end = date(today.year, 1, 1), date(today.year, 12, 31)
+        elif period == "last_year":
+            start, end = date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
+        elif period == "next_year":
+            start, end = date(today.year + 1, 1, 1), date(today.year + 1, 12, 31)
         else:
             start, end = self._month_range(today)
         if start and end and start > end:
@@ -120,30 +126,6 @@ class SalesService:
         if parsed is None:
             return False
         return (start is None or parsed >= start) and (end is None or parsed <= end)
-
-
-    def _resolve_period_range(self, period: str) -> tuple[str | None, str | None]:
-        today = date.today()
-
-        if period == "this_month":
-            start = today.replace(day=1)
-            if start.month == 12:
-                end = start.replace(year=start.year + 1, month=1, day=1) - timedelta(days=1)
-            else:
-                end = start.replace(month=start.month + 1, day=1) - timedelta(days=1)
-            return start.isoformat(), end.isoformat()
-
-        if period == "this_week":
-            start = today - timedelta(days=today.weekday())
-            end = start + timedelta(days=6)
-            return start.isoformat(), end.isoformat()
-
-        if period == "next_week":
-            start = today - timedelta(days=today.weekday()) + timedelta(days=7)
-            end = start + timedelta(days=6)
-            return start.isoformat(), end.isoformat()
-
-        return None, None
 
 
     def get_sales_items(
@@ -398,6 +380,7 @@ class SalesService:
         date_from: str | None = None,
         date_to: str | None = None,
         period: str | None = None,
+        period_label: str | None = None,
         within_days: int | None = None,
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
@@ -424,6 +407,7 @@ class SalesService:
             projects = collection_result["projects"]
             filters = {
                 "period": period,
+                "period_label": period_label,
                 "date_basis": date_basis or "collection_due",
                 "metric": metric,
                 "aggregation": aggregation,
@@ -437,6 +421,7 @@ class SalesService:
                 "metric": metric,
                 "date_basis": date_basis or "collection_due",
                 "period": period,
+                "period_label": period_label,
                 "date_from": date_from,
                 "date_to": date_to,
                 "within_days": within_days,

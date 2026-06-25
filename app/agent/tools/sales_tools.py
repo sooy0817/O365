@@ -198,6 +198,7 @@ def create_sales_tools(access_token: str):
         date_from: str | None = None,
         date_to: str | None = None,
         period: str | None = None,
+        period_label: str | None = None,
         within_days: int | None = None,
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
@@ -219,6 +220,7 @@ def create_sales_tools(access_token: str):
             date_from=date_from,
             date_to=date_to,
             period=period,
+            period_label=period_label,
             within_days=within_days,
             business_amount_min=business_amount_min,
             business_amount_max=business_amount_max,
@@ -232,13 +234,13 @@ def create_sales_tools(access_token: str):
         if metric_summary.get("metric") == "collection_amount":
             value = metric_summary.get("value") or 0
             count = metric_summary.get("count") or 0
+            label = metric_summary.get("period_label") or period_label or "선택한 기간"
             return build_tool_response(
                 type_="sales_summary",
                 title="예상 수금액 요약",
-                message=f"선택한 기간의 예상 수금액은 {value:,.0f}원입니다. 수금 예정 대상은 {count}건입니다.",
+                message=f"{label} 예상 수금액은 {value:,.0f}원입니다. 수금 예정 대상은 {count}건입니다.",
                 data=result,
             )
-
         scope_text = _summary_scope_text(result.get("filters"))
         is_filtered = any(
             value not in (None, "")
