@@ -16,6 +16,21 @@ from app.sales.sales_schema import (
     SALES_STAGE_VALUES,
 )
 
+from app.agent.domains.sales.execution_plan import (
+    SalesExecutionIntent,
+    SalesExecutionPlan,
+    SalesPlanStatus,
+    SalesResponseMode,
+    SalesToolName,
+)
+
+from app.agent.domains.sales.question_models import (
+    SalesQuestionResponseShape,
+    SalesMetricSpec,
+    SalesQuestionUnderstanding,
+    SalesAmbiguityReview,
+    SalesClarificationDraft,
+)
 
 STATUS_VALUE_FIELDS = {
     "sales_stage": SALES_STAGE_VALUES,
@@ -25,107 +40,58 @@ STATUS_VALUE_FIELDS = {
 }
 
 
-class SalesToolName(str, Enum):
-    SUMMARY = "get_sales_summary"
-    PROJECTS_BY_STAGE = "get_projects_by_stage"
-    BID_DUE = "get_bid_due_projects"
-    PROPOSAL_DUE = "get_proposal_due_projects"
-    CONTRACT_DUE = "get_contract_due_projects"
-    CONTRACT_AMOUNT_SUMMARY = "get_contract_amount_summary"
-    COLLECTION_DUE = "get_collection_due_projects"
-    OVERDUE_COLLECTION = "get_overdue_collection_projects"
-    UNPAID_ADVANCE = "get_unpaid_advance_projects"
-    UNPAID_BALANCE = "get_unpaid_balance_projects"
-    EXPECTED_REVENUE = "get_expected_revenue"
-    REVENUE_BY_MANAGER = "get_revenue_by_manager"
-    REVENUE_BY_DEPARTMENT = "get_revenue_by_department"
-    PROJECT_END_DUE = "get_project_end_due_projects"
-    PROJECT_DETAIL = "get_sales_project_detail"
-    PROJECT_LOOKUP = "resolve_sales_project"
-    GROUP_SUMMARY = "get_sales_group_summary"
-    QUERY = "query_sales_projects"
-    SEARCH = "search_sales_projects"
-    FILTER = "filter_sales_projects"
-    RECOMMENDATIONS = "get_sales_recommendations"
-    AUTO = "auto"
+def build_sales_question_understanding_prompt(planning_context: dict[str, Any]) -> str:
+    context_json = json.dumps(planning_context, ensure_ascii=False, default=str)
+    return f"""
+너는 영업 사용자의 자연어 질문을 실행 전 의미 구조로 분석하는 Sales Question Understanding 모듈이다.
 
+실행 환경:
+{context_json}
 
-class SalesPlanStatus(str, Enum):
-    READY = "READY"
-    NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
-    UNSUPPORTED = "UNSUPPORTED"
+목표:
+- 사용자가 원하는 응답 형태(response_shape)를 판단한다.
+- 특정 사업의 특정 값을 묻는 경우 project_name_candidate와 requested_fields를 추출한다.
+- 기간/상태/금액 조건 기반 목록 조회는 project_list로 둔다.
+- 실제 사업명이 존재하는지는 판단하지 않는다. 사업명 검증은 이후 resolver가 수행한다.
 
+response_shape 기준:
+- direct_metric_answer: 사용자가 사업 목록이 아니라 숫자/금액/건수 같은 하나의 지표 값을 직접 묻는 질문
+- project_field_answer: 특정 사업 후보 하나의 특정 필드 값을 묻는 질문
+- project_list: 기간/상태/금액/담당자 등 조건에 맞는 여러 사업을 묻는 질문
+- summary: 전체 또는 조건 범위의 종합 요약을 묻는 질문
+- group_summary: 담당자/부서/상태/날짜 등 기준으로 묶어서 보는 질문
+- recommendation: 추천/챙길 일/후속 조치 요청
+- clarification: 질문만으로 필수 기준이 부족한 경우
+- unknown: 판단 어려움
 
-class SalesExecutionIntent(str, Enum):
-    SUMMARY = "summary"
-    PROJECT_LIST = "project_list"
-    PROJECT_DETAIL = "project_detail"
-    PROJECT_LOOKUP = "project_lookup"
-    RECOMMENDATION = "recommendation"
-    GROUP_SUMMARY = "group_summary"
+requested_fields 예시:
+- 사업금액/금액/매출액 -> business_amount
+- 입찰마감/입찰마감일 -> bid_due_date
+- 제안서 제출/제안서 제출일 -> proposal_due_date
+- 계약 예정/계약예정일 -> contract_due_date
+- 착수 예정/착수예정일 -> start_due_date
+- 프로젝트 종료/종료일 -> project_end_date
+- 선금/선금액 -> advance_amount
+- 중도금/중도금액 -> interim_amount
+- 잔금/잔금액 -> balance_amount
+- 담당자 -> owner_name
+- 부서 -> department
+- 계약상태 -> contract_status
+- 수금상태 -> collection_status
+- 검수상태 -> inspection_status
 
+metric 구조:
+- category: collection, contract, business_amount, profit, unpaid, count, unknown 중 의미상 가까운 축
+- target: expected_amount, completed_amount, overdue_amount, total_amount, average_amount, project_count, unknown 중 가까운 축
+- aggregation: sum, avg, count, max, min, none 중 하나
+- timing: 예정/예상 성격이면 expected, 이미 발생/완료된 성격이면 completed, 연체/미수 성격이면 overdue, 불명확하면 unknown
 
-class SalesResponseMode(str, Enum):
-    SUMMARY = "summary"
-    LIST = "list"
-    DETAIL = "detail"
-    RECOMMENDATION = "recommendation"
-    GROUP_SUMMARY = "group_summary"
-
-
-class SalesExecutionPlan(BaseModel):
-    status: SalesPlanStatus = SalesPlanStatus.READY
-    tool_name: SalesToolName | None = None
-    intent: SalesExecutionIntent | None = None
-    response_mode: SalesResponseMode | None = None
-    arguments: dict[str, Any] = Field(default_factory=dict)
-    confidence: float = Field(ge=0.0, le=1.0)
-    reason: str = Field(min_length=1)
-    response_lead: str | None = None
-    missing_information: list[str] = Field(default_factory=list)
-    clarification_question: str | None = None
-    clarification_options: list[ClarificationOption] = Field(default_factory=list)
-    allow_free_text: bool = True
-    continue_previous_scope: bool = False
-
-    @field_validator("arguments", mode="before")
-    @classmethod
-    def normalize_null_arguments(cls, value):
-        return value or {}
-
-    @field_validator("missing_information", "clarification_options", mode="before")
-    @classmethod
-    def normalize_null_lists(cls, value):
-        return value or []
-
-    @model_validator(mode="after")
-    def validate_plan(self):
-        if self.status == SalesPlanStatus.READY:
-            if self.tool_name is None:
-                raise ValueError("Ready plan requires a target tool")
-            if self.intent is None or self.response_mode is None:
-                raise ValueError("Ready plan requires intent and response_mode")
-        if self.status == SalesPlanStatus.NEEDS_CLARIFICATION:
-            if self.tool_name is None:
-                self.tool_name = SalesToolName.QUERY
-            if not self.clarification_question:
-                raise ValueError("Clarification requires a question")
-            if len(self.clarification_options) < 2:
-                raise ValueError("Clarification requires at least two options")
-        return self
-
-
-class SalesAmbiguityReview(BaseModel):
-    needs_clarification: bool
-    reason: str = Field(min_length=1)
-    question: str | None = None
-    options: list[ClarificationOption] = Field(default_factory=list)
-    missing_information: list[str] = Field(default_factory=list)
-
-
-class SalesClarificationDraft(BaseModel):
-    question: str = Field(min_length=1)
-    options: list[ClarificationOption] = Field(min_length=2, max_length=5)
+주의:
+- project_name_candidate는 사용자가 말한 사업명 후보를 원문에 가깝게 추출한다.
+- 수금/회수/받을 돈/입금처럼 돈을 받는 행위에 대한 질문은 collection category로 본다.
+- 계약/계약 예정 금액처럼 계약 기준 금액은 contract category로 본다.
+- 사업금액/매출 규모/총액처럼 사업 자체의 금액은 business_amount category로 본다.
+"""
 
 
 def build_sales_tool_router_prompt(planning_context: dict[str, Any]) -> str:
@@ -208,6 +174,10 @@ class SalesToolRouter:
     def __init__(self, llm: Any):
         self.classifier = llm.with_structured_output(
             SalesExecutionPlan,
+            method="function_calling",
+        )
+        self.understanding_classifier = llm.with_structured_output(
+            SalesQuestionUnderstanding,
             method="function_calling",
         )
         self.clarification_writer = llm.with_structured_output(
@@ -426,6 +396,97 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         )
 
     @staticmethod
+    def _infer_temporal_arguments(user_message: str) -> dict[str, Any]:
+        normalized = "".join(user_message.split()).casefold()
+
+        within_days = re.search(r"(\d+)일(?:이내|내|안)", normalized)
+        if within_days:
+            return {"within_days": int(within_days.group(1))}
+
+        period_rules = (
+            (("오늘",), "today"),
+            (("내일",), "tomorrow"),
+            (("이번주", "금주"), "this_week"),
+            (("다음주", "차주"), "next_week"),
+            (("이번달", "이달", "금월"), "this_month"),
+            (("다음달", "차월"), "next_month"),
+        )
+        for keywords, period in period_rules:
+            if any(keyword in normalized for keyword in keywords):
+                return {"period": period}
+        return {}
+
+    @classmethod
+    def _normalize_temporal_project_list_scope(
+        cls,
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        if decision.status != SalesPlanStatus.READY:
+            return decision
+        if not cls._has_explicit_date_scope(user_message):
+            return decision
+
+        date_field = cls._infer_date_field(user_message)
+        if not date_field:
+            return decision
+
+        arguments = dict(decision.arguments or {})
+        for key in ("project_name", "project_id", "requested_fields", "candidate_limit"):
+            arguments.pop(key, None)
+        arguments["date_field"] = date_field
+        arguments.update(cls._infer_temporal_arguments(user_message))
+
+        decision.tool_name = SalesToolName.QUERY
+        decision.intent = SalesExecutionIntent.PROJECT_LIST
+        decision.response_mode = SalesResponseMode.LIST
+        decision.arguments = arguments
+        decision.clarification_question = None
+        decision.clarification_options = []
+        decision.missing_information = []
+        decision.reason = (
+            "명시적인 기간 표현과 영업 날짜 필드가 있어 사업명 단건 조회가 아니라 "
+            "기간 조건 사업 목록 조회로 처리합니다."
+        )
+        return decision
+
+    @staticmethod
+    def _apply_question_understanding(
+        decision: SalesExecutionPlan,
+        understanding: SalesQuestionUnderstanding | None,
+    ) -> SalesExecutionPlan:
+        if understanding is None:
+            return decision
+        if (
+            understanding.response_shape
+            != SalesQuestionResponseShape.PROJECT_FIELD_ANSWER
+        ):
+            return decision
+
+        project_name = (understanding.project_name_candidate or "").strip()
+        requested_fields = list(dict.fromkeys(understanding.requested_fields or []))
+        if not project_name or not requested_fields:
+            return decision
+
+        decision.status = SalesPlanStatus.READY
+        decision.tool_name = SalesToolName.PROJECT_LOOKUP
+        decision.intent = SalesExecutionIntent.PROJECT_LOOKUP
+        decision.response_mode = SalesResponseMode.DETAIL
+        decision.arguments = {
+            "project_name": project_name,
+            "requested_fields": requested_fields,
+            "candidate_limit": 5,
+        }
+        decision.clarification_question = None
+        decision.clarification_options = []
+        decision.missing_information = []
+        decision.reason = (
+            "LLM question understanding이 특정 사업의 특정 필드 조회로 판단했습니다. "
+            "사업명은 resolver에서 실제 데이터 기준으로 검증합니다."
+        )
+        return decision
+
+    @staticmethod
     def _month_range(year: int, month: int) -> tuple[str, str]:
         start = date(year, month, 1)
         if month == 12:
@@ -557,6 +618,8 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         decision: SalesExecutionPlan,
     ) -> SalesExecutionPlan:
         normalized = "".join(user_message.split())
+        if SalesToolRouter._has_explicit_date_scope(user_message):
+            return decision
         if not any(cue in normalized for cue in ("알려줘", "보여줘", "조회해줘")):
             return decision
         if any(
@@ -795,10 +858,30 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
                 return field
         return None
 
+    async def understand(
+        self,
+        user_message: str,
+        planning_context: dict[str, Any],
+    ) -> SalesQuestionUnderstanding:
+        result = await self.understanding_classifier.ainvoke(
+            [
+                ("system", build_sales_question_understanding_prompt(planning_context)),
+                ("user", user_message),
+            ],
+            config=get_langchain_config(
+                tags=["sales-understand-question"],
+                metadata={"component": "sales-understand-question"},
+            ),
+        )
+        if isinstance(result, SalesQuestionUnderstanding):
+            return result
+        return SalesQuestionUnderstanding.model_validate(result)
+
     async def route(
         self,
         user_message: str,
         planning_context: dict[str, Any],
+        understanding: SalesQuestionUnderstanding | None = None,
     ) -> SalesExecutionPlan:
         result = await self.classifier.ainvoke(
             [
@@ -813,8 +896,10 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         if not isinstance(result, SalesExecutionPlan):
             result = SalesExecutionPlan.model_validate(result)
         result = self._merge_clarified_context(user_message, result)
+        result = self._apply_question_understanding(result, understanding)
         result = self._normalize_unique_status(user_message, result)
         result = self._normalize_installment_scope(user_message, result)
+        result = self._normalize_temporal_project_list_scope(user_message, result)
         result = self._normalize_specific_project_field_lookup(user_message, result)
         result = self._normalize_response_intent(user_message, result)
         normalized = self._normalize_group_summary(user_message, result)

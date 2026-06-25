@@ -276,7 +276,9 @@ class O365Orchestrator:
                         f"원래 질문: {claimed.original_message}\n"
                         f"사용자의 추가 답변: {user_message}\n"
                         f"선택된 의미: {selected.label if selected else user_message}\n"
-                        f"현재까지 확정된 조건: {json.dumps(arguments, ensure_ascii=False, default=str)}"
+                        f"현재까지 확정된 조건: {json.dumps(arguments, ensure_ascii=False, default=str)}\n\n"
+                        "중요: 현재까지 확정된 조건이 실행 최소조건을 만족하면 추가 질문하지 말고 바로 실행하세요. "
+                        "이미 date_field가 있으면 날짜/마감 기준은 확정된 것입니다."
                     )
                     self.active_domains[conversation_key] = claimed.domain
                     agent = self.domain_agents.get(claimed.domain)
@@ -299,14 +301,14 @@ class O365Orchestrator:
                                 "argument_keys": sorted(arguments.keys()),
                                 "arguments": arguments,
                                 "execution_path": (
-                                    "sales_graph" if claimed.domain == AgentDomain.SALES else "direct_tool"
+                                    "sales_graph"
+                                    if claimed.domain == AgentDomain.SALES
+                                    else "direct_tool"
                                 ),
                             },
                             tags=["clarification", "reentry"],
                         ) as reentry_trace:
                             if claimed.domain == AgentDomain.SALES:
-                                # Sales clarification can be multi-step. Re-enter the graph so an
-                                # underspecified choice can produce another clarification question.
                                 response = await agent.run(
                                     user_id=user_id,
                                     user_message=clarified_message,
@@ -539,7 +541,8 @@ class O365Orchestrator:
             )
         except Exception as error:
             print("[Pending Clarification Capture Error]", repr(error))
-            return self._clarification_unavailable_response()
+            print("[Pending Clarification Prepared]", json.dumps(prepared, ensure_ascii=False, default=str))
+            return response
 
         self.pending_clarifications.put(conversation_key, pending)
         return self._pending_clarification_response(pending)

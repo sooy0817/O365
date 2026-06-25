@@ -13,6 +13,13 @@ class FakeSalesService:
         FakeSalesService.captured_query_kwargs = kwargs
         return {"count": 0, "projects": [], "filters": {}, "keyword": kwargs.get("keyword")}
 
+    def get_expected_revenue(self, **kwargs):
+        return {
+            "project_count": 3,
+            "expected_revenue": 250000000,
+            "projects": [],
+        }
+
     def resolve_sales_project(self, **kwargs):
         return {
             "status": "matched",
@@ -67,6 +74,24 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(parsed["status"], "matched")
         self.assertEqual(parsed["requested_fields"], ["business_amount"])
+
+    async def test_expected_revenue_tool_includes_direct_answer(self):
+        with patch("app.agent.tools.sales_tools.SalesService", FakeSalesService):
+            from app.agent.tools.sales_tools import create_sales_tools
+
+            tools = create_sales_tools("token")
+            revenue_tool = next(
+                tool for tool in tools if getattr(tool, "name", None) == "get_expected_revenue"
+            )
+            raw = await revenue_tool.ainvoke({"period": "this_month"})
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+
+        payload = parsed["payload"]
+        answer = payload["data"]["answer"]
+        self.assertEqual(payload["type"], "sales_amount_summary")
+        self.assertEqual(answer["field"], "expected_revenue")
+        self.assertEqual(answer["value"], 250000000)
+        self.assertEqual(answer["formatted_value"], "250,000,000원")
 
 
 if __name__ == "__main__":

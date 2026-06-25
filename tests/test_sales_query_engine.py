@@ -218,6 +218,35 @@ def test_resolve_sales_project_exact_and_fuzzy_candidates():
     assert len(fuzzy["candidates"]) == 2
 
 
+def test_resolve_sales_project_ignores_low_similarity_candidates():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "SALES-1",
+            "project_name": "제일물산 SI 사업 122",
+            "customer_name": "제일물산",
+            "owner_name": "정도현",
+        },
+        {
+            "project_id": "SALES-2",
+            "project_name": "한빛은행 SI 사업 243",
+            "customer_name": "한빛은행",
+            "owner_name": "박지훈",
+        },
+    ]
+
+    result = service.resolve_sales_project(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        project_name="3일내로",
+        requested_fields=["bid_due_date"],
+    )
+
+    assert result["status"] == "not_found"
+    assert result["candidates"] == []
+
+
 def test_get_sales_summary_supports_date_and_amount_filters():
     service = SalesService("test-token")
     service._projects = lambda *args, **kwargs: [

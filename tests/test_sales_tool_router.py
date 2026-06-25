@@ -5,6 +5,8 @@ from app.agent.domains.sales.tool_router import (
     SalesExecutionIntent,
     SalesExecutionPlan,
     SalesPlanStatus,
+    SalesQuestionResponseShape,
+    SalesQuestionUnderstanding,
     SalesResponseMode,
     SalesToolName,
     SalesToolRouter,
@@ -12,6 +14,16 @@ from app.agent.domains.sales.tool_router import (
 
 
 class SalesToolRouterTests(unittest.TestCase):
+    def test_clarification_plan_allows_missing_confidence(self):
+        plan = SalesExecutionPlan(
+            status=SalesPlanStatus.NEEDS_CLARIFICATION,
+            reason="사업 후보가 여러 개라 확인이 필요합니다.",
+            clarification_question="어떤 사업을 말씀하신 건가요?",
+        )
+
+        self.assertEqual(plan.confidence, 0.0)
+        self.assertEqual(plan.tool_name, SalesToolName.QUERY)
+
     def test_all_registered_sales_tools_are_valid_plan_targets(self):
         expected = {
             "get_sales_summary",
@@ -50,6 +62,33 @@ class SalesToolRouterTests(unittest.TestCase):
             )
         )
         self.assertFalse(SalesToolRouter._has_explicit_date_scope("마감 일정 알려줘"))
+
+    def test_temporal_business_date_scope_overrides_wrong_project_lookup(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.PROJECT_LOOKUP,
+            intent=SalesExecutionIntent.PROJECT_LOOKUP,
+            response_mode=SalesResponseMode.DETAIL,
+            arguments={
+                "project_name": "3일내로",
+                "requested_fields": ["bid_due_date"],
+            },
+            confidence=0.7,
+            reason="LLM incorrectly treated a temporal phrase as a project name.",
+        )
+
+        normalized = SalesToolRouter._normalize_temporal_project_list_scope(
+            "3일 내로 입찰 마감인 사업 알려줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.tool_name, SalesToolName.QUERY)
+        self.assertEqual(normalized.intent, SalesExecutionIntent.PROJECT_LIST)
+        self.assertEqual(normalized.response_mode, SalesResponseMode.LIST)
+        self.assertEqual(normalized.arguments["date_field"], "bid_due_date")
+        self.assertEqual(normalized.arguments["within_days"], 3)
+        self.assertNotIn("project_name", normalized.arguments)
+        self.assertNotIn("requested_fields", normalized.arguments)
 
     def test_group_summary_is_inferred_from_department_phrase(self):
         router = object.__new__(SalesToolRouter)
@@ -246,6 +285,80 @@ class SalesToolRouterTests(unittest.TestCase):
             normalized.arguments["requested_fields"],
             ["business_amount", "bid_due_date"],
         )
+
+    def test_specific_project_field_lookup_overrides_incomplete_clarification(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.NEEDS_CLARIFICATION,
+            tool_name=SalesToolName.QUERY,
+            arguments={},
+            confidence=0.6,
+            reason="사업명이 명확하지 않음",
+            clarification_question="어떤 사업을 말씀하신 건가요?",
+            clarification_options=[],
+        )
+
+        normalized = SalesToolRouter._normalize_specific_project_field_lookup(
+            "부산교통공사 솔루션 구축 사업의 사업금액을 알려줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.status, SalesPlanStatus.READY)
+        self.assertEqual(normalized.tool_name, SalesToolName.PROJECT_LOOKUP)
+        self.assertEqual(normalized.intent, SalesExecutionIntent.PROJECT_LOOKUP)
+        self.assertEqual(normalized.response_mode, SalesResponseMode.DETAIL)
+        self.assertEqual(normalized.arguments["project_name"], "부산교통공사솔루션구축사업")
+        self.assertEqual(normalized.arguments["requested_fields"], ["business_amount"])
+
+    def test_question_understanding_routes_project_field_answer_to_lookup(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.QUERY,
+            intent=SalesExecutionIntent.PROJECT_LIST,
+            response_mode=SalesResponseMode.LIST,
+            arguments={"keyword": "누리소프트 SI사업"},
+            confidence=0.7,
+            reason="LLM plan selected keyword search.",
+        )
+        understanding = SalesQuestionUnderstanding(
+            response_shape=SalesQuestionResponseShape.PROJECT_FIELD_ANSWER,
+            project_name_candidate="누리소프트 SI사업",
+            requested_fields=["business_amount"],
+            confidence=0.9,
+            reason="특정 사업의 사업금액을 묻는 질문",
+        )
+
+        normalized = SalesToolRouter._apply_question_understanding(decision, understanding)
+
+        self.assertEqual(normalized.status, SalesPlanStatus.READY)
+        self.assertEqual(normalized.tool_name, SalesToolName.PROJECT_LOOKUP)
+        self.assertEqual(normalized.intent, SalesExecutionIntent.PROJECT_LOOKUP)
+        self.assertEqual(normalized.response_mode, SalesResponseMode.DETAIL)
+        self.assertEqual(normalized.arguments["project_name"], "누리소프트 SI사업")
+        self.assertEqual(normalized.arguments["requested_fields"], ["business_amount"])
+
+    def test_question_understanding_does_not_convert_project_list_to_lookup(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.QUERY,
+            intent=SalesExecutionIntent.PROJECT_LIST,
+            response_mode=SalesResponseMode.LIST,
+            arguments={"date_field": "bid_due_date", "within_days": 3},
+            confidence=0.8,
+            reason="기간 조건 목록 조회",
+        )
+        understanding = SalesQuestionUnderstanding(
+            response_shape=SalesQuestionResponseShape.PROJECT_LIST,
+            requested_fields=["bid_due_date"],
+            temporal_scope={"within_days": 3},
+            confidence=0.9,
+            reason="3일 내 입찰 마감 사업 목록",
+        )
+
+        normalized = SalesToolRouter._apply_question_understanding(decision, understanding)
+
+        self.assertEqual(normalized.tool_name, SalesToolName.QUERY)
+        self.assertEqual(normalized.response_mode, SalesResponseMode.LIST)
+        self.assertEqual(normalized.arguments["date_field"], "bid_due_date")
 
     def test_project_candidate_selection_reenters_lookup_with_project_id(self):
         decision = SalesExecutionPlan(

@@ -281,3 +281,13 @@ resolve_sales_project(
 - 유사도 기준 미달이면 “사업 선택 HITL”이 아니라 목록/요약 경로로 복귀해야 한다.
 - HITL 재진입 시에는 기존 `original_message`, `base_arguments`, `arguments_patch`가 보존되어야 한다.
 
+## 현재 반영 상태
+
+2026-06-25 기준으로 아래 항목을 코드에 반영했다.
+
+| 항목 | 반영 위치 | 내용 |
+|---|---|---|
+| 기간 조건 목록 조회 정규화 | `SalesToolRouter._normalize_temporal_project_list_scope` | `3일 내로 입찰 마감인 사업`처럼 기간 표현과 날짜 필드가 같이 있는 질문을 `query_sales_projects`로 보정 |
+| 기간 파싱 trace node | `SalesGraphRunner.parse_temporal_scope` | `sales-plan` 이후 `sales-select-execution` 전에 `sales-parse-temporal-scope` trace를 남기고 실행 tool을 보정 |
+| 낮은 유사도 fuzzy 후보 차단 | `SalesService.resolve_sales_project` | `3일내로`처럼 실제 사업명과 유사도가 낮은 문자열은 사업 선택 HITL 후보로 보여주지 않음 |
+| 회귀 테스트 | `tests/test_sales_tool_router.py`, `tests/test_sales_graph.py`, `tests/test_sales_query_engine.py` | 잘못된 단건 lookup이 기간 조건 목록 조회로 전환되는지 검증 |

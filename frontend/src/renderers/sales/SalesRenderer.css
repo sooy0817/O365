@@ -28,6 +28,36 @@
   overflow-wrap: anywhere;
 }
 
+.salesDirectAnswer {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.salesDirectAnswerItem {
+  padding: 14px 16px;
+  border: 1px solid #d8d7ff;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #f8f7ff 0%, #eef7ff 100%);
+  box-shadow: 0 6px 18px rgba(70, 71, 117, 0.08);
+}
+
+.salesDirectAnswerLabel {
+  color: #5b5fc7;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.salesDirectAnswerValue {
+  margin-top: 6px;
+  color: #111827;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
 .salesSection {
   margin-top: 2px;
 }

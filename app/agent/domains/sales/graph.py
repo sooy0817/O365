@@ -5,13 +5,20 @@ from typing import Any
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt import create_react_agent
 
-from app.agent.domains.sales.tool_router import (
+from app.agent.domains.sales.execution_validator import SalesExecutionValidator
+from app.agent.domains.sales.semantic_intent_planner import SalesSemanticIntentPlanner
+from app.agent.domains.sales.sales_slot_extractor import SalesSlotExtractor
+from app.agent.domains.sales.clarification_builder import SalesClarificationBuilder
+from app.agent.contracts import ClarificationOption
+from app.agent.domains.sales.execution_plan import (
+    SalesExecutionIntent,
     SalesExecutionPlan,
     SalesPlanStatus,
     SalesResponseMode,
     SalesToolName,
-    SalesToolRouter,
 )
+
+from app.agent.domains.sales.tool_router import SalesToolRouter
 from app.observability.langfuse_tracing import get_langchain_config, trace_step
 
 
@@ -21,9 +28,13 @@ class SalesGraphState:
     thread_id: str
     planning_context: dict[str, Any]
     tools: list[object]
+    semantic_frame: dict[str, Any] = field(default_factory=dict)
+    intent_frame: dict[str, Any] = field(default_factory=dict)
+    slot_frame: dict[str, Any] = field(default_factory=dict)
     decision: SalesExecutionPlan | None = None
     selected_tools: list[object] = field(default_factory=list)
     execution_mode: str | None = None
+    temporal_scope: dict[str, Any] = field(default_factory=dict)
     query_spec: dict[str, Any] = field(default_factory=dict)
     lookup_spec: dict[str, Any] = field(default_factory=dict)
     group_spec: dict[str, Any] = field(default_factory=dict)
@@ -49,6 +60,10 @@ class SalesGraphRunner:
         self.prompt = prompt
         self.domain_name = domain_name
         self.last_query_context: dict[str, Any] | None = None
+        self.intent_planner = SalesSemanticIntentPlanner(llm)
+        self.slot_extractor = SalesSlotExtractor(llm)
+        self.clarification_builder = SalesClarificationBuilder(llm)
+        self.execution_validator = SalesExecutionValidator()
 
     async def run(
         self,
@@ -64,15 +79,18 @@ class SalesGraphRunner:
             planning_context=planning_context,
             tools=tools,
         )
+        state = await self.understand_question(state)
+        state = await self.extract_sales_slots(state)
+        state = await self.build_clarification_if_needed(state)
+        state = await self.map_semantic_intent(state)
+        state = await self.map_semantic_intent(state)
+        state = await self.validate_execution_plan(state)
         state = await self.plan_sales_query(state)
         state = await self.merge_previous_scope(state)
         early = await self.check_plan_result(state)
         if early is not None:
             return early
         state = await self.select_execution_target(state)
-        state = await self.normalize_query_scope(state)
-        state = await self.normalize_summary_scope(state)
-        state = await self.normalize_group_scope(state)
         state = await self.build_project_lookup_spec(state)
         state = await self.build_query_spec(state)
         state = await self.execute_plan(state)
@@ -80,6 +98,28 @@ class SalesGraphRunner:
         state = await self.aggregate_result(state)
         state = await self.build_response_message(state)
         return await self.finalize_response(state)
+
+    async def validate_execution_plan(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-validate-execution-plan",
+            metadata={
+                "component": "sales-execution-validator",
+                "thread_id": state.thread_id,
+                "has_decision": state.decision is not None,
+            },
+            tags=["sales", "execution-validator"],
+        ) as trace:
+            state.decision = self.execution_validator.validate(state.decision)
+            trace.update(
+                output={
+                    "status": state.decision.status.value if state.decision else None,
+                    "tool_name": state.decision.tool_name.value if state.decision and state.decision.tool_name else None,
+                    "arguments": state.decision.arguments if state.decision else {},
+                    "missing_information": state.decision.missing_information if state.decision else [],
+                    "reason": state.decision.reason if state.decision else None,
+                }
+            )
+        return state
 
     async def ingest_context(
         self,
@@ -117,6 +157,131 @@ class SalesGraphRunner:
             )
             return state
 
+    async def understand_question(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-understand-question",
+            input_data={"message": state.user_message},
+            metadata={
+                "component": "sales-intent-planner",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "intent-planner"],
+        ) as trace:
+            intent_plan = await self.intent_planner.plan(
+                state.user_message,
+                state.planning_context,
+            )
+
+            state.intent_frame = intent_plan.model_dump()
+            trace.update(output=state.intent_frame)
+
+        return state
+
+
+    async def extract_sales_slots(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-extract-slots",
+            input_data={"message": state.user_message},
+            metadata={
+                "component": "sales-slot-extractor",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "slot-extractor"],
+        ) as trace:
+            slot_plan = await self.slot_extractor.extract(
+                state.user_message,
+                state.planning_context,
+            )
+
+            state.slot_frame = slot_plan.model_dump()
+            trace.update(output=state.slot_frame)
+
+        return state
+
+
+    async def build_clarification_if_needed(self, state: SalesGraphState) -> SalesGraphState:
+        intent_frame = state.intent_frame or {}
+        slot_frame = state.slot_frame or {}
+
+        needs_clarification = (
+            intent_frame.get("intent") == "clarification"
+            or bool(intent_frame.get("ambiguities"))
+        )
+
+        if not needs_clarification:
+            state.semantic_frame = {
+                **intent_frame,
+                **slot_frame,
+                "clarification_question": None,
+                "clarification_options": [],
+            }
+            return state
+
+        current_arguments = {
+            **dict(slot_frame.get("filters") or {}),
+            **dict(slot_frame.get("temporal_scope") or {}),
+        }
+
+        with trace_step(
+            name="sales-build-clarification",
+            input_data={
+                "message": state.user_message,
+                "ambiguities": intent_frame.get("ambiguities") or [],
+                "current_arguments": current_arguments,
+            },
+            metadata={
+                "component": "sales-clarification-builder",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "clarification-builder"],
+        ) as trace:
+            clarification_plan = await self.clarification_builder.build(
+                user_message=state.user_message,
+                planning_context=state.planning_context,
+                ambiguities=list(intent_frame.get("ambiguities") or []),
+                current_arguments=current_arguments,
+            )
+
+            state.semantic_frame = {
+                **intent_frame,
+                **slot_frame,
+                "clarification_question": clarification_plan.clarification_question,
+                "clarification_options": [
+                    option.model_dump()
+                    for option in clarification_plan.clarification_options
+                ],
+            }
+
+            trace.update(output=state.semantic_frame)
+
+        return state
+
+    async def map_semantic_intent(self, state: SalesGraphState) -> SalesGraphState:
+        frame = state.semantic_frame or {}
+        mapped = self._execution_plan_from_semantic_frame(frame)
+        with trace_step(
+            name="sales-map-semantic-intent",
+            metadata={
+                "component": "sales-semantic-mapper",
+                "thread_id": state.thread_id,
+                "response_shape": frame.get("response_shape"),
+                "metric": frame.get("metric"),
+                "mapped": mapped is not None,
+            },
+            tags=["sales", "semantic-mapper"],
+        ) as trace:
+            if mapped is not None:
+                state.decision = mapped
+            trace.update(
+                output={
+                    "mapped": mapped is not None,
+                    "tool_name": mapped.tool_name.value if mapped and mapped.tool_name else None,
+                    "arguments": mapped.arguments if mapped else {},
+                    "reason": mapped.reason if mapped else None,
+                }
+            )
+        return state
+
     async def plan_sales_query(self, state: SalesGraphState) -> SalesGraphState:
         with trace_step(
             name="sales-plan",
@@ -127,28 +292,42 @@ class SalesGraphRunner:
             },
             tags=["sales", "planner"],
         ) as trace:
-            decision = await self.tool_router.route(
-                state.user_message,
-                state.planning_context,
+            if state.decision is not None:
+                trace.update(
+                    output={
+                        "used_fallback": False,
+                        "status": state.decision.status.value,
+                        "tool_name": state.decision.tool_name.value
+                        if state.decision.tool_name
+                        else None,
+                        "arguments": state.decision.arguments,
+                        "reason": "semantic mapper에서 실행 계획을 확정했습니다.",
+                    }
+                )
+                return state
+
+            state.decision = SalesExecutionPlan(
+                status=SalesPlanStatus.NEEDS_CLARIFICATION,
+                tool_name=SalesToolName.QUERY,
+                intent=SalesExecutionIntent.PROJECT_LIST,
+                response_mode=SalesResponseMode.LIST,
+                arguments={},
+                confidence=0.0,
+                reason="Semantic Planner가 실행 계획을 확정하지 못했습니다.",
+                missing_information=["intent"],
+                clarification_question="어떤 영업 정보를 조회할까요? 예: 사업 목록, 전체 요약, 담당자별 현황",
             )
+
             trace.update(
                 output={
-                    "status": decision.status.value,
-                    "tool_name": decision.tool_name.value if decision.tool_name else None,
-                    "intent": decision.intent.value if decision.intent else None,
-                    "response_mode": decision.response_mode.value if decision.response_mode else None,
-                    "reason": decision.reason,
-                    "confidence": decision.confidence,
-                    "arguments": decision.arguments,
+                    "used_fallback": False,
+                    "status": state.decision.status.value,
+                    "tool_name": state.decision.tool_name.value,
+                    "arguments": state.decision.arguments,
+                    "reason": state.decision.reason,
                 }
             )
-            print(
-                "[Sales Tool Router]",
-                decision.tool_name.value if decision.tool_name else None,
-                decision.confidence,
-                decision.reason,
-            )
-        state.decision = decision
+
         return state
 
     async def check_plan_result(self, state: SalesGraphState) -> dict[str, Any] | None:
@@ -228,103 +407,6 @@ class SalesGraphRunner:
             state.execution_mode = execution_mode
         return state
 
-    async def normalize_query_scope(self, state: SalesGraphState) -> SalesGraphState:
-        decision = state.decision
-        arguments = dict(decision.arguments or {}) if decision else {}
-        if decision is None or decision.tool_name != SalesToolName.QUERY:
-            return state
-
-        normalized_arguments = self._normalize_query_arguments(arguments)
-        with trace_step(
-            name="sales-normalize-query-scope",
-            metadata={
-                "component": "sales-query-scope",
-                "thread_id": state.thread_id,
-                "tool_name": decision.tool_name.value,
-                "normalized_keys": sorted(normalized_arguments.keys()),
-            },
-            tags=["sales", "graph", "query-scope"],
-        ) as trace:
-            decision.arguments = normalized_arguments
-            state.decision = decision
-            trace.update(output={"arguments": normalized_arguments})
-        return state
-
-    async def normalize_summary_scope(self, state: SalesGraphState) -> SalesGraphState:
-        decision = state.decision
-        arguments = dict(decision.arguments or {}) if decision else {}
-        if (
-            decision is not None
-            and decision.tool_name in {SalesToolName.SUMMARY, SalesToolName.GROUP_SUMMARY}
-        ):
-            allowed_keys = {
-                "sales_stage",
-                "contract_status",
-                "collection_status",
-                "inspection_status",
-                "owner_name",
-                "department",
-                "priority",
-                "date_field",
-                "date_from",
-                "date_to",
-                "period",
-                "within_days",
-                "business_amount_min",
-                "business_amount_max",
-                "group_by",
-                "group_date_field",
-            }
-            normalized_arguments = {
-                key: value
-                for key, value in arguments.items()
-                if key in allowed_keys and value not in (None, "", [])
-            }
-        else:
-            normalized_arguments = arguments
-
-        with trace_step(
-            name="sales-normalize-summary-scope",
-            metadata={
-                "component": "sales-summary-scope",
-                "thread_id": state.thread_id,
-                "tool_name": decision.tool_name.value if decision and decision.tool_name else None,
-                "normalized_keys": sorted(normalized_arguments.keys()),
-            },
-            tags=["sales", "graph", "summary-scope"],
-        ) as trace:
-            if decision is not None:
-                decision.arguments = normalized_arguments
-                state.decision = decision
-            trace.update(output={"arguments": normalized_arguments})
-        return state
-
-    async def normalize_group_scope(self, state: SalesGraphState) -> SalesGraphState:
-        decision = state.decision
-        arguments = dict(decision.arguments or {}) if decision else {}
-        if decision is None or decision.tool_name != SalesToolName.GROUP_SUMMARY:
-            return state
-
-        normalized_arguments = self._normalize_group_arguments(arguments)
-        with trace_step(
-            name="sales-normalize-group-scope",
-            metadata={
-                "component": "sales-group-scope",
-                "thread_id": state.thread_id,
-                "tool_name": decision.tool_name.value,
-                "group_by": normalized_arguments.get("group_by"),
-                "group_date_field": normalized_arguments.get("group_date_field"),
-            },
-            tags=["sales", "graph", "group-scope"],
-        ) as trace:
-            decision.arguments = normalized_arguments
-            state.decision = decision
-            state.group_spec = {
-                "group_by": normalized_arguments.get("group_by"),
-                "group_date_field": normalized_arguments.get("group_date_field"),
-            }
-            trace.update(output={"arguments": normalized_arguments})
-        return state
 
     async def build_query_spec(self, state: SalesGraphState) -> SalesGraphState:
         decision = state.decision
@@ -465,16 +547,30 @@ class SalesGraphRunner:
                 project["highlight_fields"] = requested_fields
                 labels = [self._lookup_field_label(field) for field in requested_fields]
                 field_text = "과 ".join(labels) if labels else "상세 정보"
+                answers = [
+                    self._project_field_answer(project, field)
+                    for field in requested_fields
+                ]
+                answers = [answer for answer in answers if answer is not None]
+                answer = answers[0] if len(answers) == 1 else None
+                message = f"{project.get('project_name') or '해당 사업'}의 {field_text}은 다음과 같습니다."
+                if answer is not None:
+                    message = (
+                        f"{project.get('project_name') or '해당 사업'}의 "
+                        f"{answer['label']}은 {answer['formatted_value']}입니다."
+                    )
                 state.raw_result = {
                     "success": True,
                     "payload": {
                         "type": "sales_project_detail",
                         "title": project.get("project_name") or "사업 상세 정보",
-                        "message": f"{project.get('project_name') or '해당 사업'}의 {field_text}은 다음과 같습니다.",
+                        "message": message,
                         "data": {
                             "found": True,
                             "project": project,
                             "requested_fields": requested_fields,
+                            "answer": answer,
+                            "answers": answers,
                             "match_type": result.get("match_type"),
                         },
                     },
@@ -758,121 +854,181 @@ class SalesGraphRunner:
         return labels.get(field, field)
 
     @staticmethod
-    def _normalize_query_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-        allowed_keys = {
-            "keyword",
-            "sales_stage",
-            "contract_status",
-            "collection_status",
-            "inspection_status",
-            "owner_name",
-            "department",
-            "priority",
-            "installment_type",
-            "uncollected_only",
-            "date_field",
-            "date_from",
-            "date_to",
-            "period",
-            "within_days",
-            "business_amount_min",
-            "business_amount_max",
-            "top",
-            "group_by",
-            "group_date_field",
-        }
-        legacy_date_map = {
-            "bid_due": "bid_due_date",
-            "proposal_due": "proposal_due_date",
-            "contract_due": "contract_due_date",
-            "project_end": "project_end_date",
-            "advance_due": "advance_due_date",
-            "interim_due": "interim_due_date",
-            "balance_due": "balance_due_date",
+    def _execution_plan_from_semantic_frame(
+        frame: dict[str, Any],
+    ) -> SalesExecutionPlan | None:
+        intent = frame.get("intent")
+        response_mode = frame.get("response_mode")
+        filters = dict(frame.get("filters") or {})
+        temporal_scope = dict(frame.get("temporal_scope") or {})
+
+        arguments = {
+            **filters,
+            **temporal_scope,
         }
 
-        normalized = dict(arguments)
+        for key in ("requested_fields", "aggregation", "metric", "date_basis"):
+            value = frame.get(key)
+            if value not in (None, "", []):
+                arguments[key] = value
 
-        date_field_aliases = {
-            "bid_deadline": "bid_due_date",
-            "bid_due": "bid_due_date",
-            "proposal_deadline": "proposal_due_date",
-            "proposal_due": "proposal_due_date",
-            "contract_deadline": "contract_due_date",
-            "contract_due": "contract_due_date",
-            "project_end": "project_end_date",
-            "advance_due": "advance_due_date",
-            "interim_due": "interim_due_date",
-            "balance_due": "balance_due_date",
-        }
-        if normalized.get("date_field"):
-            raw_date_field = str(normalized["date_field"]).strip()
-            normalized["date_field"] = date_field_aliases.get(
-                raw_date_field,
-                raw_date_field,
+        confidence = max(float(frame.get("confidence") or 0.0), 0.8)
+        reason = frame.get("reason") or "Semantic planner 결과를 실행 계획으로 매핑했습니다."
+
+        if intent == "clarification" or frame.get("ambiguities"):
+            clarification_options = []
+            for option in frame.get("clarification_options") or []:
+                try:
+                    clarification_options.append(ClarificationOption.model_validate(option))
+                except Exception:
+                    continue
+
+            return SalesExecutionPlan(
+                status=SalesPlanStatus.NEEDS_CLARIFICATION,
+                tool_name=SalesToolName.QUERY,
+                intent=SalesExecutionIntent.PROJECT_LIST,
+                response_mode=SalesResponseMode.LIST,
+                arguments=arguments,
+                confidence=confidence,
+                reason=reason,
+                missing_information=list(frame.get("ambiguities") or []),
+                clarification_question=(
+                    frame.get("clarification_question")
+                    or "조회 기준을 조금 더 확인해야 합니다."
+                ),
+                clarification_options=clarification_options,
+                allow_free_text=True,
             )
 
-        if "deadline_type" in normalized and "date_field" not in normalized:
-            deadline_map = {
-                "bid": "bid_due_date",
-                "proposal": "proposal_due_date",
-                "contract": "contract_due_date",
-                "project_end": "project_end_date",
-            }
-            mapped = deadline_map.get(str(normalized.get("deadline_type")).strip())
-            if mapped:
-                normalized["date_field"] = mapped
+        if intent == "project_field":
+            project_name = str(frame.get("project_name_candidate") or "").strip()
+            requested_fields = list(frame.get("requested_fields") or [])
+            if not project_name or not requested_fields:
+                return SalesExecutionPlan(
+                    status=SalesPlanStatus.NEEDS_CLARIFICATION,
+                    tool_name=SalesToolName.PROJECT_LOOKUP,
+                    intent=SalesExecutionIntent.PROJECT_LOOKUP,
+                    response_mode=SalesResponseMode.DETAIL,
+                    arguments=arguments,
+                    confidence=confidence,
+                    reason="사업명 또는 조회 필드가 부족합니다.",
+                    missing_information=["project_name", "requested_fields"],
+                    clarification_question="어떤 사업의 어떤 정보를 조회할까요?",
+                )
 
-        for legacy_prefix, date_field in legacy_date_map.items():
-            if normalized.get(f"{legacy_prefix}_from") or normalized.get(f"{legacy_prefix}_to") or normalized.get(f"{legacy_prefix}_period") or normalized.get(f"{legacy_prefix}_within_days") is not None:
-                normalized["date_field"] = normalized.get("date_field") or date_field
-                if normalized.get(f"{legacy_prefix}_from"):
-                    normalized["date_from"] = normalized.get(f"{legacy_prefix}_from")
-                if normalized.get(f"{legacy_prefix}_to"):
-                    normalized["date_to"] = normalized.get(f"{legacy_prefix}_to")
-                if normalized.get(f"{legacy_prefix}_period"):
-                    normalized["period"] = normalized.get(f"{legacy_prefix}_period")
-                if normalized.get(f"{legacy_prefix}_within_days") is not None:
-                    normalized["within_days"] = normalized.get(f"{legacy_prefix}_within_days")
+            return SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.PROJECT_LOOKUP,
+                intent=SalesExecutionIntent.PROJECT_LOOKUP,
+                response_mode=SalesResponseMode.DETAIL,
+                arguments={
+                    "project_name": project_name,
+                    "requested_fields": requested_fields,
+                    "candidate_limit": 5,
+                },
+                confidence=confidence,
+                reason=reason,
+            )
 
+        if intent == "project_list":
+            return SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.QUERY,
+                intent=SalesExecutionIntent.PROJECT_LIST,
+                response_mode=SalesResponseMode.LIST,
+                arguments=arguments,
+                confidence=confidence,
+                reason=reason,
+                continue_previous_scope=bool(frame.get("continue_previous_scope")),
+            )
+
+        if intent == "summary":
+            return SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.SUMMARY,
+                intent=SalesExecutionIntent.SUMMARY,
+                response_mode=SalesResponseMode.SUMMARY,
+                arguments=arguments,
+                confidence=confidence,
+                reason=reason,
+                continue_previous_scope=bool(frame.get("continue_previous_scope")),
+            )
+
+        if intent == "group_summary":
+            group_by = frame.get("group_by")
+            group_date_field = frame.get("group_date_field")
+            if group_by:
+                arguments["group_by"] = group_by
+            if group_date_field:
+                arguments["group_date_field"] = group_date_field
+
+            return SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.GROUP_SUMMARY,
+                intent=SalesExecutionIntent.GROUP_SUMMARY,
+                response_mode=SalesResponseMode.GROUP_SUMMARY,
+                arguments=arguments,
+                confidence=confidence,
+                reason=reason,
+                continue_previous_scope=bool(frame.get("continue_previous_scope")),
+            )
+
+        if intent == "recommendation":
+            return SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.RECOMMENDATIONS,
+                intent=SalesExecutionIntent.RECOMMENDATION,
+                response_mode=SalesResponseMode.RECOMMENDATION,
+                arguments=arguments,
+                confidence=confidence,
+                reason=reason,
+            )
+
+        return None
+
+    @classmethod
+    def _project_field_answer(cls, project: dict[str, Any], field: str) -> dict[str, Any] | None:
+        if field not in project:
+            return None
+        value = project.get(field)
+        value_type = cls._answer_value_type(field)
         return {
-            key: value
-            for key, value in normalized.items()
-            if key in allowed_keys and value not in (None, "", [])
+            "label": cls._lookup_field_label(field),
+            "field": field,
+            "value": value,
+            "value_type": value_type,
+            "formatted_value": cls._format_answer_value(value, value_type),
         }
 
     @staticmethod
-    def _normalize_group_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-        allowed_keys = {
-            "sales_stage",
-            "contract_status",
-            "collection_status",
-            "inspection_status",
-            "owner_name",
-            "department",
-            "priority",
-            "date_field",
-            "date_from",
-            "date_to",
-            "period",
-            "within_days",
-            "business_amount_min",
-            "business_amount_max",
-            "group_by",
-            "group_date_field",
-        }
-        normalized = dict(arguments)
-        if normalized.get("group_by") is not None:
-            normalized["group_by"] = str(normalized["group_by"]).strip()
-        if normalized.get("group_date_field") is not None:
-            normalized["group_date_field"] = str(normalized["group_date_field"]).strip()
-        if normalized.get("group_by") == "date" and not normalized.get("group_date_field"):
-            normalized["group_date_field"] = normalized.get("date_field")
-        return {
-            key: value
-            for key, value in normalized.items()
-            if key in allowed_keys and value not in (None, "", [])
-        }
+    def _answer_value_type(field: str) -> str:
+        if field.endswith("_date") or field in {"contract_date", "tax_invoice_date"}:
+            return "date"
+        if field.endswith("_amount") or field in {"business_amount", "uncollected_amount"}:
+            return "money"
+        if field.endswith("_rate"):
+            return "rate"
+        return "text"
+
+    @staticmethod
+    def _format_answer_value(value: Any, value_type: str) -> str:
+        if value in (None, ""):
+            return "미등록"
+        if value_type == "money":
+            try:
+                return f"{float(value):,.0f}원"
+            except (TypeError, ValueError):
+                return str(value)
+        if value_type == "rate":
+            try:
+                return f"{float(value):,.0f}%"
+            except (TypeError, ValueError):
+                return str(value)
+        if value_type == "date":
+            return str(value)[:10]
+        return str(value)
+
+    
 
     def _find_selected_tool(self, state: SalesGraphState, tool_name: str) -> object | None:
         return next(
@@ -1058,7 +1214,7 @@ class SalesGraphRunner:
         filter_keys = state.query_spec.get("filter_keys") or []
 
         if decision.response_mode == SalesResponseMode.DETAIL:
-            return "요청하신 사업의 상세 내용을 정리했습니다."
+            return None
 
         if decision.response_mode == SalesResponseMode.RECOMMENDATION:
             return "현재 영업 데이터 기준으로 확인이 필요한 추천 항목을 정리했습니다."

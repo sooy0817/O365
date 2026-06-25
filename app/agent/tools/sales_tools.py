@@ -201,6 +201,9 @@ def create_sales_tools(access_token: str):
         within_days: int | None = None,
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
+        aggregation: str | None = None,
+        metric: str | None = None,
+        date_basis: str | None = None,
     ) -> dict:
         """전체 사업 또는 상태/담당자/부서/날짜/금액 조건에 맞는 영업 현황을 요약한다."""
         result = service.get_sales_summary(
@@ -219,7 +222,23 @@ def create_sales_tools(access_token: str):
             within_days=within_days,
             business_amount_min=business_amount_min,
             business_amount_max=business_amount_max,
+            aggregation=aggregation,
+            metric=metric,
+            date_basis=date_basis,
         )
+
+        metric_summary = result.get("metric_summary") or {}
+
+        if metric_summary.get("metric") == "collection_amount":
+            value = metric_summary.get("value") or 0
+            count = metric_summary.get("count") or 0
+            return build_tool_response(
+                type_="sales_summary",
+                title="예상 수금액 요약",
+                message=f"선택한 기간의 예상 수금액은 {value:,.0f}원입니다. 수금 예정 대상은 {count}건입니다.",
+                data=result,
+            )
+
         scope_text = _summary_scope_text(result.get("filters"))
         is_filtered = any(
             value not in (None, "")
@@ -402,10 +421,23 @@ def create_sales_tools(access_token: str):
             date_from=date_from,
             date_to=date_to,
         )
+        scope = _scope_label(period, date_from, date_to, None)
+        expected_revenue = result.get("expected_revenue")
+        result["answer"] = {
+            "label": f"{scope} 예상 수금액",
+            "field": "expected_revenue",
+            "value": expected_revenue,
+            "value_type": "money",
+            "formatted_value": (
+                f"{float(expected_revenue):,.0f}원"
+                if expected_revenue is not None
+                else "0원"
+            ),
+        }
         return build_tool_response(
             type_="sales_amount_summary",
             title="예상 수금액",
-            message="조회 기간의 예상 수금액 요약입니다.",
+            message=f"{scope} 예상 수금액은 {result['answer']['formatted_value']}입니다.",
             data=_compact_projects(result, ["collection_schedules"]),
         )
 

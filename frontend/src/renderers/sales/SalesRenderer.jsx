@@ -27,6 +27,31 @@ function Metric({ label, value, money = false }) {
   );
 }
 
+function formatAnswerValue(answer) {
+  if (!answer) return "-";
+  if (answer.formatted_value != null) return answer.formatted_value;
+  if (answer.value_type === "money") return formatMoney(answer.value);
+  if (answer.value_type === "date") return formatDate(answer.value);
+  if (answer.value_type === "rate") return formatRate(answer.value);
+  return answer.value ?? "-";
+}
+
+function DirectAnswerCard({ answer, answers }) {
+  const items = answers?.length ? answers : answer ? [answer] : [];
+  if (items.length === 0) return null;
+
+  return (
+    <section className="salesDirectAnswer">
+      {items.map((item) => (
+        <div className="salesDirectAnswerItem" key={item.field ?? item.label}>
+          <div className="salesDirectAnswerLabel">{item.label}</div>
+          <div className="salesDirectAnswerValue">{formatAnswerValue(item)}</div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function CountList({ title, values, amounts }) {
   const entries = Object.entries(values ?? {});
   if (entries.length === 0) return null;
@@ -219,6 +244,7 @@ export function SalesAmountSummaryRenderer({ payload }) {
   const amount = data.total_business_amount ?? data.expected_revenue ?? data.total_expected_collection_amount;
   return (
     <ResultCard badge="금액 분석" title={payload?.title || "영업 금액 분석"} message={payload?.message}>
+      <DirectAnswerCard answer={data.answer} />
       <div className="salesMetrics">
         <Metric label="대상 사업" value={data.count ?? data.project_count ?? 0} />
         <Metric label={data.expected_revenue != null ? "예상 수금액" : "사업금액 합계"} value={amount} money />
@@ -294,7 +320,17 @@ export function SalesProjectDetailRenderer({ payload }) {
   const data = payload?.data ?? {};
   return (
     <ResultCard badge="영업 사업 상세" title={payload?.title || "사업 상세 정보"} message={payload?.message}>
-      {!data.found || !data.project ? <div className="empty">사업 정보를 찾지 못했습니다.</div> : <ProjectCard project={data.project} showCollection />}
+      {!data.found || !data.project ? (
+        <div className="empty">사업 정보를 찾지 못했습니다.</div>
+      ) : (
+        <>
+          <DirectAnswerCard answer={data.answer} answers={data.answers} />
+          <section className="salesSection">
+            <div className="salesSectionTitle">참고 정보</div>
+            <ProjectCard project={data.project} showCollection />
+          </section>
+        </>
+      )}
     </ResultCard>
   );
 }

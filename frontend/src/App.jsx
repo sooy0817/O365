@@ -31,46 +31,52 @@ const TEXT = {
 
 const QUICK_PROMPT_GROUPS = [
   {
-    title: "\uC601\uC5C5 \uD604\uD669",
+    title: "핵심 지표",
     prompts: [
+      "이번 달 예상 수금액 알려줘",
       "전체 영업 현황 요약해줘",
-      "부서별 영업 현황 요약해줘",
-      "담당자별 사업금액 순위 보여줘",
-      "이번 달 계약 예정일 기준 영업 현황 요약해줘",
-      "이번 분기 계약 예정일 기준 영업 현황 요약해줘",
+      "현재 수금 연체 사업 보여줘",
+      "이번 달 계약 예정 사업 보여줘",
     ],
   },
   {
-    title: "\uC601\uC5C5 \uC77C\uC815\u00B7\uB9C8\uAC10",
+    title: "마감·일정",
     prompts: [
       "3\uC77C \uB0B4\uB85C \uC785\uCC30 \uB9C8\uAC10\uC778 \uC0AC\uC5C5 \uC54C\uB824\uC918",
       "\uC774\uBC88 \uC8FC \uC81C\uC548\uC11C \uC81C\uCD9C \uC608\uC815 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
       "\uC774\uBC88 \uB2EC \uACC4\uC57D \uC608\uC815 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
-      "\uB2E4\uC74C \uC8FC \uC120\uAE08 \uC608\uC815\uC778 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
+      "다음 주 착수 예정 사업 보여줘",
       "\uC774\uBC88 \uB2EC \uD504\uB85C\uC81D\uD2B8 \uC885\uB8CC \uC608\uC815 \uC0AC\uC5C5 \uC54C\uB824\uC918",
     ],
   },
   {
-    title: "\uC218\uAE08\u00B7\uB9E4\uCD9C",
+    title: "수금·미수",
     prompts: [
-      "\uC774\uBC88 \uB2EC \uC608\uC0C1 \uC218\uAE08\uC561 \uC54C\uB824\uC918",
       "\uD604\uC7AC \uC218\uAE08 \uC5F0\uCCB4 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
       "\uC120\uAE08 \uBABB \uBC1B\uC740 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
       "\uC794\uAE08 \uBABB \uBC1B\uC740 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
-      "\uC0AC\uC5C5\uAE08\uC561 5\uCC9C\uB9CC \uC774\uC0C1\uC774\uBA74\uC11C \uC218\uAE08\uC0C1\uD0DC\uAC00 \uC5F0\uCCB4\uC778 \uC0AC\uC5C5 \uBCF4\uC5EC\uC918",
+      "이번 달 수금 예정 사업 보여줘",
     ],
   },
   {
-    title: "\uB2F4\uB2F9\uC790\u00B7\uBD80\uC11C",
+    title: "분석·집계",
     prompts: [
-      "솔루션영업팀 영업 현황 요약해줘",
-      "솔루션영업팀 사업 중 사업금액 1억 이상인 건 보여줘",
-      "담당자별 사업금액 순위 보여줘",
       "부서별 사업금액 현황 보여줘",
+      "담당자별 사업금액 순위 보여줘",
+      "계약상태별 영업 현황 요약해줘",
+      "수금상태별 미수금 현황 보여줘",
     ],
   },
   {
-    title: "\uC870\uD569 \uC870\uAC74",
+    title: "단건 조회",
+    prompts: [
+      "중앙문화재단 컨설팅 사업 002의 사업금액을 알려줘",
+      "중앙문화재단 컨설팅 사업 002의 입찰마감일 알려줘",
+      "서울시설공단 사업의 담당자는 누구야?",
+    ],
+  },
+  {
+    title: "복합 조건",
     prompts: [
       "계약상태가 진행중이고 사업금액 1억 이상인 사업 보여줘",
       "사업단계가 수행중이고 우선순위가 높은 사업 보여줘",
@@ -79,7 +85,7 @@ const QUICK_PROMPT_GROUPS = [
     ],
   },
   {
-    title: "\uBAA9\uB85D",
+    title: "M365 목록",
     prompts: [
       "Teams \uBAA9\uB85D \uBCF4\uC5EC\uC918",
       "\uC0AC\uC774\uD2B8 Lists \uBAA9\uB85D \uBCF4\uC5EC\uC918",
@@ -87,7 +93,7 @@ const QUICK_PROMPT_GROUPS = [
     ],
   },
   {
-    title: "\uC77C\uC815",
+    title: "일정",
     prompts: [
       "\uC624\uB298 \uC77C\uC815 \uC54C\uB824\uC918",
       "\uC774\uBC88 \uC8FC \uC77C\uC815 \uC54C\uB824\uC918",

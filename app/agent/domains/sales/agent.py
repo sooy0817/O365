@@ -44,7 +44,12 @@ class SalesAgent(ToolCallingDomainAgent):
     def get_execution_tools(
         self, user_id: str, access_token: str
     ) -> dict[str, object]:
-        return {}
+        tools = self.get_agent_tools(user_id, access_token)
+        return {
+            getattr(tool, "name", ""): tool
+            for tool in tools
+            if getattr(tool, "name", None)
+        }
 
     def _get_columns_context(
         self,

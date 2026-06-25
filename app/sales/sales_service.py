@@ -121,6 +121,31 @@ class SalesService:
             return False
         return (start is None or parsed >= start) and (end is None or parsed <= end)
 
+
+    def _resolve_period_range(self, period: str) -> tuple[str | None, str | None]:
+        today = date.today()
+
+        if period == "this_month":
+            start = today.replace(day=1)
+            if start.month == 12:
+                end = start.replace(year=start.year + 1, month=1, day=1) - timedelta(days=1)
+            else:
+                end = start.replace(month=start.month + 1, day=1) - timedelta(days=1)
+            return start.isoformat(), end.isoformat()
+
+        if period == "this_week":
+            start = today - timedelta(days=today.weekday())
+            end = start + timedelta(days=6)
+            return start.isoformat(), end.isoformat()
+
+        if period == "next_week":
+            start = today - timedelta(days=today.weekday()) + timedelta(days=7)
+            end = start + timedelta(days=6)
+            return start.isoformat(), end.isoformat()
+
+        return None, None
+
+
     def get_sales_items(
         self,
         hostname: str,
@@ -376,25 +401,69 @@ class SalesService:
         within_days: int | None = None,
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
+        aggregation: str | None = None,
+        metric: str | None = None,
+        date_basis: str | None = None,
         top: int = 500,
     ):
-        projects, filters = self._filter_projects_list(
-            self._projects(hostname, site_path, list_name, top),
-            sales_stage=sales_stage,
-            contract_status=contract_status,
-            collection_status=collection_status,
-            inspection_status=inspection_status,
-            owner_name=owner_name,
-            department=department,
-            priority=priority,
-            date_field=date_field,
-            date_from=date_from,
-            date_to=date_to,
-            period=period,
-            within_days=within_days,
-            business_amount_min=business_amount_min,
-            business_amount_max=business_amount_max,
-        )
+
+        metric_summary = None
+
+        if aggregation == "sum" and metric == "collection_amount":
+            collection_result = self.get_collection_due_projects(
+                hostname=hostname,
+                site_path=site_path,
+                list_name=list_name,
+                date_from=date_from,
+                date_to=date_to,
+                period=period,
+                within_days=within_days,
+                top=top,
+            )
+
+            projects = collection_result["projects"]
+            filters = {
+                "period": period,
+                "date_basis": date_basis or "collection_due",
+                "metric": metric,
+                "aggregation": aggregation,
+                "date_from": date_from,
+                "date_to": date_to,
+                "within_days": within_days,
+            }
+
+            metric_summary = {
+                "aggregation": aggregation,
+                "metric": metric,
+                "date_basis": date_basis or "collection_due",
+                "period": period,
+                "date_from": date_from,
+                "date_to": date_to,
+                "within_days": within_days,
+                "value": collection_result["total_expected_collection_amount"],
+                "count": collection_result["count"],
+                "items": projects[:50],
+            }
+
+        else:
+            projects, filters = self._filter_projects_list(
+                self._projects(hostname, site_path, list_name, top),
+                sales_stage=sales_stage,
+                contract_status=contract_status,
+                collection_status=collection_status,
+                inspection_status=inspection_status,
+                owner_name=owner_name,
+                department=department,
+                priority=priority,
+                date_field=date_field,
+                date_from=date_from,
+                date_to=date_to,
+                period=period,
+                within_days=within_days,
+                business_amount_min=business_amount_min,
+                business_amount_max=business_amount_max,
+            )
+
         stage_counts = Counter(project.get("sales_stage") or "미정" for project in projects)
         stage_amounts = defaultdict(float)
         for project in projects:
@@ -421,6 +490,7 @@ class SalesService:
                 Counter(p.get("inspection_status") or "미정" for p in projects)
             ),
             "filters": filters,
+            "metric_summary": metric_summary,
         }
 
     def get_projects_by_stage(
@@ -857,7 +927,12 @@ class SalesService:
 
         pool = exact or partial
         if not pool:
-            pool = [project for _, project in sorted(scored, key=lambda item: item[0], reverse=True)]
+            fuzzy_threshold = 0.45
+            pool = [
+                project
+                for score, project in sorted(scored, key=lambda item: item[0], reverse=True)
+                if score >= fuzzy_threshold
+            ]
         score_by_id = {
             id(project): round(score, 4)
             for score, project in scored
