@@ -178,6 +178,46 @@ def test_query_sales_projects_filters_unpaid_advance_projects():
     assert result["filters"]["uncollected_only"] is True
 
 
+def test_resolve_sales_project_exact_and_fuzzy_candidates():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "SALES-1",
+            "project_name": "서울시설공단 유지보수사업",
+            "customer_name": "서울시설공단",
+            "owner_name": "김대리",
+            "business_amount": 100000000,
+        },
+        {
+            "project_id": "SALES-2",
+            "project_name": "서울시설공단 통합관제사업",
+            "customer_name": "서울시설공단",
+            "owner_name": "이대리",
+            "business_amount": 200000000,
+        },
+    ]
+
+    exact = service.resolve_sales_project(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        project_name="서울시설공단 유지보수사업",
+        requested_fields=["business_amount"],
+    )
+    fuzzy = service.resolve_sales_project(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        project_name="서울시설공단 사업",
+        requested_fields=["business_amount"],
+    )
+
+    assert exact["status"] == "matched"
+    assert exact["project"]["project_id"] == "SALES-1"
+    assert fuzzy["status"] == "ambiguous"
+    assert len(fuzzy["candidates"]) == 2
+
+
 def test_get_sales_summary_supports_date_and_amount_filters():
     service = SalesService("test-token")
     service._projects = lambda *args, **kwargs: [

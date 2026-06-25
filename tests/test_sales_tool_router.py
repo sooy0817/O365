@@ -219,6 +219,60 @@ class SalesToolRouterTests(unittest.TestCase):
         self.assertEqual(normalized.arguments["installment_type"], "advance")
         self.assertTrue(normalized.arguments["uncollected_only"])
 
+    def test_specific_project_fields_use_project_lookup_branch(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.NEEDS_CLARIFICATION,
+            tool_name=SalesToolName.QUERY,
+            arguments={},
+            confidence=0.8,
+            reason="사업명이 명확하지 않음",
+            clarification_question="어떤 사업인가요?",
+            clarification_options=[
+                ClarificationOption(id="one", label="첫 번째"),
+                ClarificationOption(id="two", label="두 번째"),
+            ],
+        )
+
+        normalized = SalesToolRouter._normalize_specific_project_field_lookup(
+            "서울시설공단 유지보수사업의 사업금액과 입찰마감일을 알려줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.status, SalesPlanStatus.READY)
+        self.assertEqual(normalized.tool_name, SalesToolName.PROJECT_LOOKUP)
+        self.assertEqual(normalized.intent, SalesExecutionIntent.PROJECT_LOOKUP)
+        self.assertEqual(normalized.arguments["project_name"], "서울시설공단유지보수사업")
+        self.assertEqual(
+            normalized.arguments["requested_fields"],
+            ["business_amount", "bid_due_date"],
+        )
+
+    def test_project_candidate_selection_reenters_lookup_with_project_id(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.NEEDS_CLARIFICATION,
+            tool_name=SalesToolName.QUERY,
+            arguments={},
+            confidence=0.8,
+            reason="ambiguous",
+            clarification_question="어떤 사업인가요?",
+            clarification_options=[
+                ClarificationOption(id="one", label="첫 번째"),
+                ClarificationOption(id="two", label="두 번째"),
+            ],
+        )
+        message = (
+            "원래 질문: 서울시설공단 사업의 사업금액 알려줘\n"
+            "사용자의 추가 답변: 유지보수사업\n"
+            '현재까지 확정된 조건: {"project_name":"서울시설공단 유지보수사업",'
+            '"project_id":"SALES-1","requested_fields":["business_amount"]}'
+        )
+
+        normalized = SalesToolRouter._merge_clarified_context(message, decision)
+
+        self.assertEqual(normalized.status, SalesPlanStatus.READY)
+        self.assertEqual(normalized.tool_name, SalesToolName.PROJECT_LOOKUP)
+        self.assertEqual(normalized.arguments["project_id"], "SALES-1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -123,6 +123,67 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(mode, "direct_group_engine")
 
+    def test_project_lookup_execution_mode_is_selected(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.PROJECT_LOOKUP,
+            intent=SalesExecutionIntent.PROJECT_LOOKUP,
+            response_mode=SalesResponseMode.DETAIL,
+            arguments={
+                "project_name": "서울시설공단 유지보수사업",
+                "requested_fields": ["business_amount", "bid_due_date"],
+            },
+            confidence=1.0,
+            reason="test",
+        )
+
+        mode = SalesGraphRunner._execution_mode_for(decision, [object()])
+
+        self.assertEqual(mode, "direct_project_lookup")
+
+    async def test_project_lookup_ambiguous_result_becomes_hitl(self):
+        runner = SalesGraphRunner(
+            llm=None,
+            tool_router=None,
+            checkpointer=None,
+            prompt="",
+        )
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.PROJECT_LOOKUP,
+            intent=SalesExecutionIntent.PROJECT_LOOKUP,
+            response_mode=SalesResponseMode.DETAIL,
+            arguments={"project_name": "서울시설공단 사업", "requested_fields": ["business_amount"]},
+            confidence=0.8,
+            reason="test",
+        )
+        state = SalesGraphState(
+            user_message="서울시설공단 사업 금액 알려줘",
+            thread_id="lookup",
+            planning_context={},
+            tools=[],
+            decision=decision,
+            execution_mode="direct_project_lookup",
+            lookup_spec=decision.arguments,
+            raw_result={
+                "status": "ambiguous",
+                "match_type": "fuzzy",
+                "query": "서울시설공단 사업",
+                "requested_fields": ["business_amount"],
+                "candidates": [
+                    {"project_id": "A", "project_name": "서울시설공단 유지보수사업"},
+                    {"project_id": "B", "project_name": "서울시설공단 통합관제사업"},
+                ],
+            },
+        )
+
+        resolved = await runner.resolve_project_lookup_result(state)
+
+        self.assertEqual(resolved.raw_result["payload"]["type"], "clarification_required")
+        pending = resolved.raw_result["payload"]["data"]["pending_clarification"]
+        self.assertEqual(pending["target_tool"], "resolve_sales_project")
+        self.assertEqual(len(pending["options"]), 2)
+
     async def test_followup_scope_merges_previous_filters_with_new_filters(self):
         runner = SalesGraphRunner(
             llm=None,

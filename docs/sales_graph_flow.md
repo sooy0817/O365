@@ -23,6 +23,12 @@ flowchart TD
     E -->|READY| G["sales-select-execution"]
 
     G --> H["sales-normalize-query-scope"]
+    G --> PL1["sales-build-project-lookup-spec"]
+    PL1 --> PL2["sales-resolve-project-entity"]
+    PL2 --> PL3["sales-check-project-match"]
+    PL3 -->|정확/유일 부분 일치| PL4["sales_project_detail"]
+    PL3 -->|복수/유사 후보| PL5["사업 후보 HITL"]
+    PL5 -->|사용자 선택| PL1
     H --> I["sales-normalize-summary-scope"]
     I --> J["sales-normalize-group-scope"]
     J --> K["sales-build-query-spec"]
@@ -36,6 +42,7 @@ flowchart TD
     M --> P
     N --> P
     O --> P
+    PL4 --> P
 
     P --> Q["sales-build-response-message"]
     Q --> R["sales-finalize-response"]
@@ -46,7 +53,8 @@ flowchart TD
 - LLM은 먼저 질문의 의도와 필요한 조건을 계획한다.
 - Graph node들은 그 계획을 실제 실행 가능한 형태로 정규화한다.
 - 실제 SharePoint Lists 조회는 마지막 실행 단계에서 Tool이 담당한다.
-- HITL은 필수 정보가 부족할 때만 `sales-check-plan` 이후 분기된다.
+- 일반 HITL은 필수 정보가 부족할 때만 `sales-check-plan` 이후 분기된다.
+- 사업명 조회는 실제 Lists 사업명 후보를 확인한 뒤 `sales-check-project-match`에서도 HITL이 발생할 수 있다.
 
 ---
 
@@ -730,6 +738,17 @@ Langfuse 기준으로 디버깅할 때 특히 중요한 span:
 ---
 
 ## 11. 앞으로 node로 확장하기 좋은 후보
+
+### 현재 구현된 사업명 단건 조회 분기
+
+`서울시설공단 유지보수사업의 사업금액과 입찰마감일을 알려줘` 같은 질문은 목록 조회와 다른 경로를 탄다.
+
+1. `sales-build-project-lookup-spec`: 사업명 표현과 요청 필드를 구조화한다.
+2. `sales-resolve-project-entity`: Lists의 실제 사업명과 정확/부분/유사 일치를 계산한다.
+3. `sales-check-project-match`: 한 건이면 상세 응답, 여러 후보면 HITL로 분기한다.
+4. 사용자가 후보를 선택하면 `project_id`를 유지한 채 같은 lookup 분기로 재진입한다.
+
+Langfuse에서는 위 세 node와 `clarification-reentry`를 통해 사업명 추출값, 요청 필드, 후보 수, 매칭 방식, 최종 사업 ID를 확인할 수 있다.
 
 ### 11.1 metric disambiguation node
 

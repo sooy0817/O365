@@ -45,7 +45,7 @@ function CountList({ title, values, amounts }) {
   );
 }
 
-function CollectionSchedule({ schedules = [], matched = [] }) {
+function CollectionSchedule({ schedules = [], matched = [], highlightFields = new Set() }) {
   const matchedTypes = new Set(matched.map((item) => item.type));
   const visible = schedules.filter((schedule) => Number(schedule.rate) > 0);
   if (visible.length === 0) return null;
@@ -54,7 +54,12 @@ function CollectionSchedule({ schedules = [], matched = [] }) {
     <div className="collectionSchedule">
       <div className="salesSectionTitle">지급 일정</div>
       {visible.map((schedule) => {
-        const highlighted = matchedTypes.has(schedule.type);
+        const highlighted = matchedTypes.has(schedule.type) || [
+          `${schedule.type}_rate`,
+          `${schedule.type}_amount`,
+          `${schedule.type}_due_date`,
+          `${schedule.type}_collected_date`,
+        ].some((field) => highlightFields.has(field));
         return (
           <div
             className={`collectionRow${highlighted ? " collectionRowHighlight" : ""}`}
@@ -114,7 +119,7 @@ function ProjectCard({ project, showCollection = false }) {
       </div>
 
       {(showCollection || matched.length > 0) && (
-        <CollectionSchedule schedules={schedules} matched={matched} />
+        <CollectionSchedule schedules={schedules} matched={matched} highlightFields={highlights} />
       )}
       <Field label="비고">{project.memo}</Field>
     </div>

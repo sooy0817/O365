@@ -25,6 +25,7 @@ class SalesGraphState:
     selected_tools: list[object] = field(default_factory=list)
     execution_mode: str | None = None
     query_spec: dict[str, Any] = field(default_factory=dict)
+    lookup_spec: dict[str, Any] = field(default_factory=dict)
     group_spec: dict[str, Any] = field(default_factory=dict)
     raw_result: dict[str, Any] | None = None
     aggregated_result: dict[str, Any] | None = None
@@ -72,8 +73,10 @@ class SalesGraphRunner:
         state = await self.normalize_query_scope(state)
         state = await self.normalize_summary_scope(state)
         state = await self.normalize_group_scope(state)
+        state = await self.build_project_lookup_spec(state)
         state = await self.build_query_spec(state)
         state = await self.execute_plan(state)
+        state = await self.resolve_project_lookup_result(state)
         state = await self.aggregate_result(state)
         state = await self.build_response_message(state)
         return await self.finalize_response(state)
@@ -362,7 +365,38 @@ class SalesGraphRunner:
             state.query_spec = query_spec
         return state
 
+    async def build_project_lookup_spec(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        if decision is None or decision.tool_name != SalesToolName.PROJECT_LOOKUP:
+            return state
+        arguments = dict(decision.arguments or {})
+        lookup_spec = {
+            "project_name": arguments.get("project_name"),
+            "project_id": arguments.get("project_id"),
+            "requested_fields": list(arguments.get("requested_fields") or []),
+            "candidate_limit": arguments.get("candidate_limit", 5),
+        }
+        with trace_step(
+            name="sales-build-project-lookup-spec",
+            input_data={"message": state.user_message},
+            metadata={
+                "component": "sales-project-lookup-spec",
+                "thread_id": state.thread_id,
+                "project_name": lookup_spec["project_name"],
+                "project_id": lookup_spec["project_id"],
+                "requested_fields": lookup_spec["requested_fields"],
+            },
+            tags=["sales", "project-lookup", "entity-resolution"],
+        ) as trace:
+            trace.update(output=lookup_spec)
+            state.lookup_spec = lookup_spec
+        return state
+
     async def execute_plan(self, state: SalesGraphState) -> SalesGraphState:
+        if state.execution_mode == "direct_project_lookup":
+            state.raw_result = await self.execute_project_lookup(state)
+            return state
+
         if state.execution_mode == "direct_query_engine":
             state.raw_result = await self.execute_query_engine(state)
             return state
@@ -380,6 +414,127 @@ class SalesGraphRunner:
             return state
 
         state.raw_result = await self._execute_react_agent(state)
+        return state
+
+    async def execute_project_lookup(self, state: SalesGraphState) -> dict[str, Any]:
+        tool = self._find_selected_tool(state, "resolve_sales_project")
+        if tool is None:
+            return await self._execute_direct_tool(state)
+        with trace_step(
+            name="sales-resolve-project-entity",
+            input_data=state.lookup_spec,
+            metadata={
+                "component": "sales-project-entity-resolution",
+                "thread_id": state.thread_id,
+                "requested_fields": state.lookup_spec.get("requested_fields", []),
+            },
+            tags=["sales", "project-lookup", "entity-resolution"],
+        ) as trace:
+            result = self._coerce_tool_response(await tool.ainvoke(state.lookup_spec))
+            trace.update(
+                output={
+                    "status": result.get("status"),
+                    "match_type": result.get("match_type"),
+                    "candidate_count": len(result.get("candidates") or []),
+                    "matched_project_id": (result.get("project") or {}).get("project_id"),
+                }
+            )
+            return result
+
+    async def resolve_project_lookup_result(self, state: SalesGraphState) -> SalesGraphState:
+        if state.execution_mode != "direct_project_lookup":
+            return state
+        result = state.raw_result or {}
+        status = result.get("status")
+        candidates = result.get("candidates") or []
+        requested_fields = list(result.get("requested_fields") or [])
+        with trace_step(
+            name="sales-check-project-match",
+            metadata={
+                "component": "sales-project-match-branch",
+                "thread_id": state.thread_id,
+                "status": status,
+                "match_type": result.get("match_type"),
+                "candidate_count": len(candidates),
+                "requested_fields": requested_fields,
+            },
+            tags=["sales", "project-lookup", "graph-branch"],
+        ) as trace:
+            if status == "matched" and isinstance(result.get("project"), dict):
+                project = dict(result["project"])
+                project["highlight_fields"] = requested_fields
+                labels = [self._lookup_field_label(field) for field in requested_fields]
+                field_text = "과 ".join(labels) if labels else "상세 정보"
+                state.raw_result = {
+                    "success": True,
+                    "payload": {
+                        "type": "sales_project_detail",
+                        "title": project.get("project_name") or "사업 상세 정보",
+                        "message": f"{project.get('project_name') or '해당 사업'}의 {field_text}은 다음과 같습니다.",
+                        "data": {
+                            "found": True,
+                            "project": project,
+                            "requested_fields": requested_fields,
+                            "match_type": result.get("match_type"),
+                        },
+                    },
+                    "error": None,
+                }
+                trace.update(output={"branch": "matched", "project_id": project.get("project_id")})
+                return state
+
+            if candidates:
+                options = [
+                    {
+                        "id": f"project_{index}",
+                        "label": str(candidate.get("project_name") or candidate.get("project_id")),
+                        "description": " · ".join(
+                            str(value)
+                            for value in (candidate.get("customer_name"), candidate.get("owner_name"))
+                            if value
+                        ) or None,
+                        "arguments_patch": {
+                            "project_id": candidate.get("project_id"),
+                            "project_name": candidate.get("project_name"),
+                        },
+                    }
+                    for index, candidate in enumerate(candidates[:5], start=1)
+                ]
+                state.raw_result = {
+                    "success": True,
+                    "payload": {
+                        "type": "clarification_required",
+                        "title": "사업을 확인해 주세요",
+                        "message": f"'{result.get('query')}'와 정확히 일치하는 사업을 하나로 정하지 못했습니다. 찾으시는 사업을 선택해 주세요.",
+                        "data": {
+                            "pending_clarification": {
+                                "original_message": state.user_message,
+                                "target_tool": SalesToolName.PROJECT_LOOKUP.value,
+                                "base_arguments": state.lookup_spec,
+                                "question": "어떤 사업을 말씀하신 건가요?",
+                                "options": options,
+                                "allow_free_text": True,
+                            },
+                            "missing_information": ["project_name"],
+                            "confidence": state.decision.confidence if state.decision else 0.0,
+                        },
+                    },
+                    "error": None,
+                }
+                trace.update(output={"branch": "clarification", "option_count": len(options)})
+                return state
+
+            state.raw_result = {
+                "success": True,
+                "payload": {
+                    "type": "sales_project_detail",
+                    "title": "사업 검색 결과",
+                    "message": f"'{result.get('query')}'와 일치하거나 유사한 사업을 찾지 못했습니다.",
+                    "data": {"found": False, "project": None, "requested_fields": requested_fields},
+                },
+                "error": None,
+            }
+            trace.update(output={"branch": "not_found"})
         return state
 
     async def execute_query_engine(self, state: SalesGraphState) -> dict[str, Any]:
@@ -551,6 +706,8 @@ class SalesGraphRunner:
             return "react_agent_fallback"
         if len(selected_tools) != 1:
             return "react_agent_fallback"
+        if decision.tool_name == SalesToolName.PROJECT_LOOKUP:
+            return "direct_project_lookup"
         if decision.tool_name == SalesToolName.QUERY:
             return "direct_query_engine"
         if decision.tool_name == SalesToolName.SUMMARY:
@@ -560,6 +717,45 @@ class SalesGraphRunner:
         if decision.tool_name != SalesToolName.AUTO:
             return "direct_tool"
         return "react_agent_fallback"
+
+    @staticmethod
+    def _lookup_field_label(field: str) -> str:
+        labels = {
+            "project_id": "사업 ID",
+            "project_name": "사업명",
+            "customer_name": "고객사",
+            "owner_name": "담당자",
+            "department": "부서",
+            "project_type": "사업 유형",
+            "sales_stage": "사업 단계",
+            "priority": "우선순위",
+            "memo": "비고",
+            "bid_due_date": "입찰 마감일",
+            "proposal_due_date": "제안서 제출일",
+            "contract_due_date": "계약 예정일",
+            "contract_date": "계약일",
+            "start_due_date": "착수 예정일",
+            "project_end_date": "프로젝트 종료일",
+            "business_amount": "사업금액",
+            "payment_terms": "지급 조건",
+            "advance_rate": "선금 비율",
+            "interim_rate": "중도금 비율",
+            "balance_rate": "잔금 비율",
+            "advance_due_date": "선금 예정일",
+            "advance_collected_date": "선금 수금일",
+            "interim_due_date": "중도금 예정일",
+            "interim_collected_date": "중도금 수금일",
+            "balance_due_date": "잔금 예정일",
+            "balance_collected_date": "잔금 수금일",
+            "advance_amount": "선금액",
+            "interim_amount": "중도금액",
+            "balance_amount": "잔금액",
+            "contract_status": "계약 상태",
+            "collection_status": "수금 상태",
+            "inspection_status": "검수 상태",
+            "tax_invoice_date": "세금계산서 발행일",
+        }
+        return labels.get(field, field)
 
     @staticmethod
     def _normalize_query_arguments(arguments: dict[str, Any]) -> dict[str, Any]:

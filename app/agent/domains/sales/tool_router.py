@@ -41,6 +41,7 @@ class SalesToolName(str, Enum):
     REVENUE_BY_DEPARTMENT = "get_revenue_by_department"
     PROJECT_END_DUE = "get_project_end_due_projects"
     PROJECT_DETAIL = "get_sales_project_detail"
+    PROJECT_LOOKUP = "resolve_sales_project"
     GROUP_SUMMARY = "get_sales_group_summary"
     QUERY = "query_sales_projects"
     SEARCH = "search_sales_projects"
@@ -59,6 +60,7 @@ class SalesExecutionIntent(str, Enum):
     SUMMARY = "summary"
     PROJECT_LIST = "project_list"
     PROJECT_DETAIL = "project_detail"
+    PROJECT_LOOKUP = "project_lookup"
     RECOMMENDATION = "recommendation"
     GROUP_SUMMARY = "group_summary"
 
@@ -157,7 +159,8 @@ tool 선택 기준:
 - "보여줘", "목록", "찾아줘", "어떤 사업"은 명시적인 "~별/집계/분포/통계"가 없는 한
   query_sales_projects와 list 응답을 사용한다. 필터 필드명이 등장했다는 이유만으로 group_by하지 않는다.
 - 입찰/제안/계약/수금/종료 일정, 미수금, 담당자·부서별 매출처럼 실행 환경에 정확한 전용 tool이 있으면 해당 tool을 선택할 수 있다.
-- 특정 project_id 또는 한 사업 상세 -> get_sales_project_detail
+- 특정 project_id로 한 사업 전체 상세 -> get_sales_project_detail
+- 사업명을 말하고 그 사업의 금액, 일정, 담당자, 상태 등 일부 필드를 질문 -> resolve_sales_project
 - 추천, follow-up 후보, 임박/연체 조치 제안 -> get_sales_recommendations
 
 response_mode 규칙:
@@ -180,6 +183,7 @@ arguments 규칙:
   period, within_days, business_amount_min, business_amount_max, group_by, group_date_field 중
   필요한 값만 넣는다.
 - get_sales_project_detail에는 project_id만 넣는다.
+- resolve_sales_project에는 project_name, requested_fields와 확정된 경우 project_id를 넣는다.
 - 같은 요청에서 period와 date_from/date_to와 within_days를 불필요하게 중복 지정하지 않는다.
 
 모호성 판단:
@@ -210,6 +214,38 @@ class SalesToolRouter:
             SalesClarificationDraft,
             method="function_calling",
         )
+
+    @staticmethod
+    def _merge_clarified_context(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        marker = "현재까지 확정된 조건:"
+        if marker not in user_message:
+            return decision
+        raw = user_message.split(marker, 1)[1].strip()
+        try:
+            clarified_arguments = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return decision
+        if not isinstance(clarified_arguments, dict):
+            return decision
+
+        decision.arguments = {**dict(decision.arguments or {}), **clarified_arguments}
+        if (
+            decision.arguments.get("project_id")
+            or decision.arguments.get("project_name")
+            and decision.arguments.get("requested_fields")
+        ):
+            decision.status = SalesPlanStatus.READY
+            decision.tool_name = SalesToolName.PROJECT_LOOKUP
+            decision.intent = SalesExecutionIntent.PROJECT_LOOKUP
+            decision.response_mode = SalesResponseMode.DETAIL
+            decision.clarification_question = None
+            decision.clarification_options = []
+            decision.missing_information = []
+            decision.reason = "사용자가 선택한 사업 후보와 기존 요청 필드를 이어서 조회합니다."
+        return decision
 
     @staticmethod
     def _ambiguity_hint(user_message: str) -> str | None:
@@ -468,6 +504,8 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
     ) -> SalesExecutionPlan:
         if decision.status != SalesPlanStatus.READY:
             return decision
+        if decision.tool_name == SalesToolName.PROJECT_LOOKUP:
+            return decision
         normalized = "".join(user_message.split())
         list_cues = ("보여줘", "보여줘", "목록", "찾아줘", "어떤사업", "사업들")
         aggregation_cues = ("별", "집계", "분포", "통계", "순위", "그룹", "묶어")
@@ -527,42 +565,89 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         ):
             return decision
 
-        field_keywords = (
-            "사업금액",
-            "입찰마감일",
-            "제안서제출일",
-            "계약예정일",
-            "프로젝트종료일",
-            "담당자",
-            "계약상태",
-            "수금상태",
+        field_aliases = (
+            ("세금계산서발행일", "tax_invoice_date"),
+            ("제안서제출일", "proposal_due_date"),
+            ("프로젝트종료일", "project_end_date"),
+            ("선금수금일", "advance_collected_date"),
+            ("중도금수금일", "interim_collected_date"),
+            ("잔금수금일", "balance_collected_date"),
+            ("입찰마감일", "bid_due_date"),
+            ("계약예정일", "contract_due_date"),
+            ("착수예정일", "start_due_date"),
+            ("선금예정일", "advance_due_date"),
+            ("중도금예정일", "interim_due_date"),
+            ("잔금예정일", "balance_due_date"),
+            ("사업금액", "business_amount"),
+            ("선금비율", "advance_rate"),
+            ("중도금비율", "interim_rate"),
+            ("잔금비율", "balance_rate"),
+            ("선금액", "advance_amount"),
+            ("중도금액", "interim_amount"),
+            ("잔금액", "balance_amount"),
+            ("사업단계", "sales_stage"),
+            ("계약상태", "contract_status"),
+            ("수금상태", "collection_status"),
+            ("검수상태", "inspection_status"),
+            ("지급조건", "payment_terms"),
+            ("고객사", "customer_name"),
+            ("담당자", "owner_name"),
+            ("부서", "department"),
+            ("우선순위", "priority"),
+            ("입찰마감", "bid_due_date"),
+            ("제안서제출", "proposal_due_date"),
+            ("프로젝트종료", "project_end_date"),
+            ("선금", "advance_amount"),
+            ("중도금", "interim_amount"),
+            ("잔금", "balance_amount"),
         )
-        if not any(keyword in normalized for keyword in field_keywords):
-            return decision
-
-        match = re.search(
-            r"(.+?)(?:의|에대한)\s*(?:사업금액|입찰마감일|제안서제출일|계약예정일|프로젝트종료일|담당자|계약상태|수금상태)",
-            normalized,
+        matches = sorted(
+            (
+                match.start(),
+                match.end(),
+                field,
+            )
+            for alias, field in field_aliases
+            for match in re.finditer(re.escape(alias), normalized)
         )
-        if match is None:
-            return decision
-
-        keyword = match.group(1).strip(" ?")
-        if len(keyword) < 2:
+        selected_matches: list[tuple[int, int, str]] = []
+        for start, end, field in sorted(matches, key=lambda item: (item[0], -(item[1] - item[0]))):
+            if any(start < selected_end and end > selected_start for selected_start, selected_end, _ in selected_matches):
+                continue
+            selected_matches.append((start, end, field))
+        requested_fields = list(
+            dict.fromkeys(field for _, _, field in sorted(selected_matches))
+        )
+        if not requested_fields:
             return decision
 
         arguments = dict(decision.arguments or {})
-        arguments["keyword"] = keyword
-        arguments["top"] = arguments.get("top") or 5
+        project_id = arguments.get("project_id")
+        project_name = arguments.get("project_name")
+        if not project_name:
+            first_field_at = min(start for start, _, _ in selected_matches)
+            prefix = normalized[:first_field_at]
+            prefix = re.sub(r"(?:의|에서|에대한)$", "", prefix)
+            project_name = prefix.strip(" ?'\".,")
+        if not project_id and (not project_name or len(str(project_name)) < 2):
+            return decision
+
+        arguments = {
+            "project_name": project_name or "확정된 사업",
+            "requested_fields": requested_fields,
+            "candidate_limit": 5,
+        }
+        if project_id:
+            arguments["project_id"] = project_id
         decision.status = SalesPlanStatus.READY
-        decision.tool_name = SalesToolName.QUERY
-        decision.intent = SalesExecutionIntent.PROJECT_LIST
-        decision.response_mode = SalesResponseMode.LIST
+        decision.tool_name = SalesToolName.PROJECT_LOOKUP
+        decision.intent = SalesExecutionIntent.PROJECT_LOOKUP
+        decision.response_mode = SalesResponseMode.DETAIL
         decision.arguments = arguments
         decision.clarification_question = None
         decision.clarification_options = []
         decision.missing_information = []
-        decision.reason = f"'{keyword}'를 특정 사업 키워드로 보고 관련 필드를 조회합니다."
+        decision.reason = f"'{project_name}' 사업을 식별한 뒤 요청 필드를 조회합니다."
         return decision
 
     def _normalize_group_summary(
@@ -727,6 +812,7 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         )
         if not isinstance(result, SalesExecutionPlan):
             result = SalesExecutionPlan.model_validate(result)
+        result = self._merge_clarified_context(user_message, result)
         result = self._normalize_unique_status(user_message, result)
         result = self._normalize_installment_scope(user_message, result)
         result = self._normalize_specific_project_field_lookup(user_message, result)

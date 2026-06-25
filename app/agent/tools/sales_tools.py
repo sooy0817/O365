@@ -520,6 +520,22 @@ def create_sales_tools(access_token: str):
         )
 
     @tool
+    def resolve_sales_project(
+        project_name: str,
+        requested_fields: list[str] | None = None,
+        project_id: str | None = None,
+        candidate_limit: int = 5,
+    ) -> dict:
+        """사업명을 실제 Lists 사업명과 대조해 단일 사업 또는 유사 후보를 찾는다."""
+        return service.resolve_sales_project(
+            **source_args(),
+            project_name=project_name,
+            requested_fields=requested_fields,
+            project_id=project_id,
+            candidate_limit=candidate_limit,
+        )
+
+    @tool
     def query_sales_projects(
         keyword: str | None = None,
         sales_stage: str | None = None,
@@ -691,6 +707,7 @@ def create_sales_tools(access_token: str):
         get_sales_group_summary,
         get_project_end_due_projects,
         get_sales_project_detail,
+        resolve_sales_project,
         query_sales_projects,
         search_sales_projects,
         filter_sales_projects,

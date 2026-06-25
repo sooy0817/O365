@@ -1,5 +1,7 @@
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
+import re
 from zoneinfo import ZoneInfo
 
 from app.lists.lists_service import ListsService
@@ -777,6 +779,107 @@ class SalesService:
             None,
         )
         return {"found": project is not None, "project": project}
+
+    @staticmethod
+    def _normalize_project_name(value) -> str:
+        """Normalize a project title for entity resolution without losing Korean text."""
+        return re.sub(r"[^0-9a-z가-힣]", "", str(value or "").casefold())
+
+    def resolve_sales_project(
+        self,
+        hostname: str,
+        site_path: str,
+        list_name: str,
+        project_name: str,
+        requested_fields: list[str] | None = None,
+        project_id: str | None = None,
+        candidate_limit: int = 5,
+        top: int = 500,
+    ):
+        """Resolve one project by ID, exact title, unique partial title, or fuzzy candidates."""
+        projects = self._projects(hostname, site_path, list_name, top)
+        requested_fields = list(dict.fromkeys(requested_fields or []))
+
+        if project_id:
+            project = next(
+                (
+                    item
+                    for item in projects
+                    if self._text(item.get("project_id")) == self._text(project_id)
+                ),
+                None,
+            )
+            return {
+                "status": "matched" if project else "not_found",
+                "match_type": "project_id",
+                "query": project_name,
+                "requested_fields": requested_fields,
+                "project": project,
+                "candidates": [],
+            }
+
+        query = self._normalize_project_name(project_name)
+        scored: list[tuple[float, dict]] = []
+        exact: list[dict] = []
+        partial: list[dict] = []
+        for project in projects:
+            normalized_name = self._normalize_project_name(project.get("project_name"))
+            if not normalized_name:
+                continue
+            if normalized_name == query:
+                exact.append(project)
+            if query and (query in normalized_name or normalized_name in query):
+                partial.append(project)
+            score = SequenceMatcher(None, query, normalized_name).ratio() if query else 0.0
+            if query and query in normalized_name:
+                score = max(score, 0.9 + min(len(query) / max(len(normalized_name), 1), 1) * 0.09)
+            scored.append((score, project))
+
+        if len(exact) == 1:
+            return {
+                "status": "matched",
+                "match_type": "exact",
+                "query": project_name,
+                "requested_fields": requested_fields,
+                "project": exact[0],
+                "candidates": [],
+            }
+
+        if len(partial) == 1:
+            return {
+                "status": "matched",
+                "match_type": "unique_partial",
+                "query": project_name,
+                "requested_fields": requested_fields,
+                "project": partial[0],
+                "candidates": [],
+            }
+
+        pool = exact or partial
+        if not pool:
+            pool = [project for _, project in sorted(scored, key=lambda item: item[0], reverse=True)]
+        score_by_id = {
+            id(project): round(score, 4)
+            for score, project in scored
+        }
+        candidates = [
+            {
+                "project_id": project.get("project_id"),
+                "project_name": project.get("project_name"),
+                "customer_name": project.get("customer_name"),
+                "owner_name": project.get("owner_name"),
+                "score": score_by_id.get(id(project), 1.0 if project in exact else 0.0),
+            }
+            for project in pool[: max(candidate_limit, 2)]
+        ]
+        return {
+            "status": "ambiguous" if candidates else "not_found",
+            "match_type": "multiple_exact" if exact else "multiple_partial" if partial else "fuzzy",
+            "query": project_name,
+            "requested_fields": requested_fields,
+            "project": None,
+            "candidates": candidates,
+        }
 
     def search_sales_projects(
         self,
