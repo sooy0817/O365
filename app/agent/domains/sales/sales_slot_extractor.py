@@ -13,10 +13,98 @@ class SalesSlotPlan(BaseModel):
     group_date_field: str | None = None
     project_name_candidate: str | None = None
     requested_fields: list[str] = Field(default_factory=list)
-    continue_previous_scope: bool = False
     aggregation: str | None = None
     metric: str | None = None
-    data_basis: str | None = None
+    date_basis: str | None = None
+    continue_previous_scope: bool = False
+
+
+SALES_SLOT_EXAMPLES = """
+예시:
+사용자: 이번 달 예상 수금액 알려줘
+반환:
+{
+  "filters": {},
+  "temporal_scope": {
+    "period": "this_month"
+  },
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": "sum",
+  "metric": "collection_amount",
+  "date_basis": "collection_due",
+  "continue_previous_scope": false
+}
+
+사용자: 이번 달 사업금액 합계 알려줘
+반환:
+{
+  "filters": {},
+  "temporal_scope": {
+    "period": "this_month"
+  },
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": "sum",
+  "metric": "business_amount",
+  "date_basis": null,
+  "continue_previous_scope": false
+}
+
+사용자: 진행중인 사업은 몇 건이야?
+반환:
+{
+  "filters": {
+    "contract_status": "진행중"
+  },
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": "count",
+  "metric": "project",
+  "date_basis": null,
+  "continue_previous_scope": false
+}
+
+사용자: 담당자별 사업금액 합계 보여줘
+반환:
+{
+  "filters": {},
+  "temporal_scope": {},
+  "group_by": "owner_name",
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": "sum",
+  "metric": "business_amount",
+  "date_basis": null,
+  "continue_previous_scope": false
+}
+
+사용자: 이번 달 계약 예정 사업 보여줘
+반환:
+{
+  "filters": {},
+  "temporal_scope": {
+    "period": "this_month",
+    "date_field": "contract_due_date"
+  },
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": null,
+  "continue_previous_scope": false
+}
+"""
 
 
 def build_sales_slot_prompt(planning_context: dict[str, Any]) -> str:
@@ -111,86 +199,7 @@ requested_fields 매핑:
 - 수금 예정/예상 수금처럼 수금 예정일 기준이면 date_basis="collection_due"로 둔다.
 - 기간이 있으면 temporal_scope에 period를 넣는다.
 
-예시:
-사용자: 이번 달 예상 수금액 알려줘
-반환:
-{{
-  "filters": {},
-  "temporal_scope": {
-    "period": "this_month"
-  },
-  "group_by": null,
-  "group_date_field": null,
-  "project_name_candidate": null,
-  "requested_fields": [],
-  "aggregation": "sum",
-  "metric": "collection_amount",
-  "date_basis": "collection_due",
-  "continue_previous_scope": false
-}}
-
-사용자: 이번 달 사업금액 합계 알려줘
-반환:
-{{
-  "filters": {},
-  "temporal_scope": {
-    "period": "this_month"
-  },
-  "group_by": null,
-  "group_date_field": null,
-  "project_name_candidate": null,
-  "requested_fields": [],
-  "aggregation": "sum",
-  "metric": "business_amount",
-  "continue_previous_scope": false
-}}
-
-사용자: 진행중인 사업은 몇 건이야?
-반환:
-{{
-  "filters": {
-    "contract_status": "진행중"
-  },
-  "temporal_scope": {},
-  "group_by": null,
-  "group_date_field": null,
-  "project_name_candidate": null,
-  "requested_fields": [],
-  "aggregation": "count",
-  "metric": "project",
-  "continue_previous_scope": false
-}}
-
-사용자: 담당자별 사업금액 합계 보여줘
-반환:
-{{
-  "filters": {},
-  "temporal_scope": {},
-  "group_by": "owner_name",
-  "group_date_field": null,
-  "project_name_candidate": null,
-  "requested_fields": [],
-  "aggregation": "sum",
-  "metric": "business_amount",
-  "continue_previous_scope": false
-}}
-
-사용자: 이번 달 계약 예정 사업 보여줘
-반환:
-{{
-  "filters": {},
-  "temporal_scope": {
-    "period": "this_month",
-    "date_field": "contract_due_date"
-  },
-  "group_by": null,
-  "group_date_field": null,
-  "project_name_candidate": null,
-  "requested_fields": [],
-  "aggregation": null,
-  "metric": null,
-  "continue_previous_scope": false
-}}
+{SALES_SLOT_EXAMPLES}
 """
 
 

@@ -27,6 +27,10 @@ QUERY_ALLOWED_KEYS = {
     "within_days",
     "business_amount_min",
     "business_amount_max",
+    "aggregation",
+    "metric",
+    "date_basis",
+    "requested_fields",
     "top",
 }
 
@@ -45,6 +49,10 @@ SUMMARY_ALLOWED_KEYS = {
     "within_days",
     "business_amount_min",
     "business_amount_max",
+    "aggregation",
+    "metric",
+    "date_basis",
+    "requested_fields",
 }
 
 GROUP_ALLOWED_KEYS = {
