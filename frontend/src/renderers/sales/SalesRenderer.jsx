@@ -1,8 +1,26 @@
+import DetailGrid from "../../components/common/DetailGrid";
 import Field from "../../components/common/Field";
 import ResultCard from "../../components/common/ResultCard";
 import "./SalesRenderer.css";
 
 const numberFormatter = new Intl.NumberFormat("ko-KR");
+
+const DATE_FIELD_LABELS = {
+  bid_due_date: "입찰마감",
+  proposal_due_date: "제안서 제출",
+  contract_due_date: "계약예정",
+  contract_date: "계약일",
+  start_due_date: "착수예정",
+  project_end_date: "종료예정",
+  advance_due_date: "선금 예정",
+  interim_due_date: "중도금 예정",
+  balance_due_date: "잔금 예정",
+};
+
+function formatNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? numberFormatter.format(number) : "-";
+}
 
 function formatMoney(value) {
   const number = Number(value);
@@ -13,322 +31,721 @@ function formatDate(value) {
   return value ? String(value).slice(0, 10) : "-";
 }
 
-function formatRate(value) {
+function formatPercent(value, total) {
   const number = Number(value);
-  return Number.isFinite(number) ? `${numberFormatter.format(number)}%` : "-";
+  const base = Number(total);
+  if (!Number.isFinite(number) || !Number.isFinite(base) || base <= 0) {
+    return "0%";
+  }
+  return `${Math.round((number / base) * 100)}%`;
 }
 
-function Metric({ label, value, money = false }) {
+function toRatio(value, total) {
+  const number = Number(value);
+  const base = Number(total);
+  if (!Number.isFinite(number) || !Number.isFinite(base) || base <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, (number / base) * 100));
+}
+
+function getStatusTone(label = "") {
+  if (["연체", "미수", "위험"].some((keyword) => String(label).includes(keyword))) {
+    return "danger";
+  }
+  if (["예정", "대기", "임박"].some((keyword) => String(label).includes(keyword))) {
+    return "warning";
+  }
+  if (["완료", "수금완료", "정상"].some((keyword) => String(label).includes(keyword))) {
+    return "success";
+  }
+  return "neutral";
+}
+
+function MetricCard({ label, value, helper, align = "left" }) {
   return (
-    <div className="salesMetric">
-      <div className="salesMetricLabel">{label}</div>
-      <div className="salesMetricValue">{money ? formatMoney(value) : value ?? 0}</div>
+    <div className={`metricCard metricCard-${align}`}>
+      <div className="metricCardLabel">{label}</div>
+      <div className="metricCardValue">{value}</div>
+      {helper && <div className="metricCardHelper">{helper}</div>}
     </div>
   );
 }
 
-function formatAnswerValue(answer) {
-  if (!answer) return "-";
-  if (answer.formatted_value != null) return answer.formatted_value;
-  if (answer.value_type === "money") return formatMoney(answer.value);
-  if (answer.value_type === "date") return formatDate(answer.value);
-  if (answer.value_type === "rate") return formatRate(answer.value);
-  return answer.value ?? "-";
+function SectionCard({ title, children, action }) {
+  return (
+    <section className="sectionCard">
+      <div className="sectionCardHeader">
+        <div className="sectionCardTitle">{title}</div>
+        {action}
+      </div>
+      <div className="sectionCardBody">{children}</div>
+    </section>
+  );
 }
 
-function DirectAnswerCard({ answer, answers }) {
+function RatioBar({ value, total, tone = "primary" }) {
+  return (
+    <div className="ratioBar" aria-hidden="true">
+      <div
+        className={`ratioBarFill ratioBarFill-${tone}`}
+        style={{ width: `${toRatio(value, total)}%` }}
+      />
+    </div>
+  );
+}
+
+function StatusBadge({ label, tone }) {
+  if (!label) return null;
+  const resolvedTone = tone || getStatusTone(label);
+  return <span className={`statusBadge statusBadge-${resolvedTone}`}>{label}</span>;
+}
+
+function ProjectFieldAnswer({ answer, answers }) {
   const items = answers?.length ? answers : answer ? [answer] : [];
   if (items.length === 0) return null;
 
   return (
-    <section className="salesDirectAnswer">
+    <div className="projectFieldAnswer">
       {items.map((item) => (
-        <div className="salesDirectAnswerItem" key={item.field ?? item.label}>
-          <div className="salesDirectAnswerLabel">{item.label}</div>
-          <div className="salesDirectAnswerValue">{formatAnswerValue(item)}</div>
+        <div className="projectFieldAnswerItem" key={item.field ?? item.label}>
+          <div className="projectFieldAnswerLabel">{item.label}</div>
+          <div className="projectFieldAnswerValue">
+            {item.formatted_value ??
+              (item.value_type === "money" ? formatMoney(item.value) : item.value ?? "-")}
+          </div>
         </div>
       ))}
-    </section>
+    </div>
   );
 }
 
-function CountList({ title, values, amounts }) {
-  const entries = Object.entries(values ?? {});
-  if (entries.length === 0) return null;
+function ProjectSummaryRow({ project }) {
   return (
-    <section className="salesSection">
-      <div className="salesSectionTitle">{title}</div>
-      <div className="salesChips">
-        {entries.map(([label, count]) => (
-          <span className="salesChip" key={label}>
-            {label} <strong>{numberFormatter.format(Number(count) || 0)}</strong>
-            {amounts?.[label] != null && <small> · {formatMoney(amounts[label])}</small>}
-          </span>
-        ))}
-      </div>
-    </section>
+    <div className="projectSummaryRow">
+      <MetricCard label="담당자" value={project.owner_name || "-"} />
+      <MetricCard
+        label="사업금액"
+        value={project.business_amount != null ? formatMoney(project.business_amount) : "-"}
+      />
+      <MetricCard label="계약상태" value={project.contract_status || "-"} />
+      <MetricCard label="수금상태" value={project.collection_status || "-"} />
+    </div>
   );
 }
 
-function CollectionSchedule({ schedules = [], matched = [], highlightFields = new Set() }) {
-  const matchedTypes = new Set(matched.map((item) => item.type));
+function CollectionScheduleSection({ schedules = [] }) {
   const visible = schedules.filter((schedule) => Number(schedule.rate) > 0);
   if (visible.length === 0) return null;
 
   return (
-    <div className="collectionSchedule">
-      <div className="salesSectionTitle">지급 일정</div>
-      {visible.map((schedule) => {
-        const highlighted = matchedTypes.has(schedule.type) || [
-          `${schedule.type}_rate`,
-          `${schedule.type}_amount`,
-          `${schedule.type}_due_date`,
-          `${schedule.type}_collected_date`,
-        ].some((field) => highlightFields.has(field));
-        return (
-          <div
-            className={`collectionRow${highlighted ? " collectionRowHighlight" : ""}`}
-            key={schedule.type}
-          >
-            <div>
-              <strong>{schedule.label}</strong>
-              <span>{formatRate(schedule.rate)}</span>
-            </div>
-            <div className="collectionAmount">{formatMoney(schedule.amount)}</div>
-            <div>
-              <span>{formatDate(schedule.due_date)}</span>
-              <small>{schedule.collected_date ? `수금 ${formatDate(schedule.collected_date)}` : schedule.status}</small>
-            </div>
-          </div>
-        );
-      })}
-    </div>
+    <SectionCard title="수금 일정">
+      <div className="dataTableWrap">
+        <table className="dataTable">
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th>비율</th>
+              <th className="numericCell">예정금액</th>
+              <th>예정일</th>
+              <th>상태</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((schedule) => (
+              <tr key={schedule.type}>
+                <td>{schedule.label}</td>
+                <td>{Number(schedule.rate) || 0}%</td>
+                <td className="numericCell">{formatMoney(schedule.amount)}</td>
+                <td>{formatDate(schedule.due_date)}</td>
+                <td>
+                  <StatusBadge label={schedule.status} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </SectionCard>
   );
 }
 
-function ProjectCard({ project, showCollection = false }) {
+function ProjectDetailCard({ project }) {
   const highlights = new Set(project.highlight_fields ?? []);
-  const schedules = project.collection_schedules ?? [];
-  const matched = project.matched_installments ?? [];
 
   return (
-    <div className="dataItem salesProjectItem">
-      <div className="salesProjectHeader">
+    <div className="projectDetailCard">
+      <div className="projectDetailHeader">
         <div>
-          <div className="itemTitle">{project.project_name || "사업명 미정"}</div>
-          <div className="itemSubtitle">
+          <div className="projectDetailTitle">{project.project_name || "사업명 미정"}</div>
+          <div className="projectDetailMeta">
             {project.customer_name || "고객사 미정"}
             {project.project_id ? ` · ${project.project_id}` : ""}
           </div>
         </div>
-        {project.sales_stage && <span className="salesStage">{project.sales_stage}</span>}
+        <div className="projectDetailBadges">
+          {project.sales_stage && <StatusBadge label={project.sales_stage} tone="primary" />}
+          {project.contract_status && <StatusBadge label={project.contract_status} />}
+        </div>
       </div>
 
-      <div className="salesProjectGrid">
-        <Field label="담당자" highlight={highlights.has("owner_name")}>{project.owner_name}</Field>
-        <Field label="부서" highlight={highlights.has("department")}>{project.department}</Field>
-        <Field label="사업유형">{project.project_type}</Field>
-        <Field label="우선순위" highlight={highlights.has("priority")}>{project.priority}</Field>
-        <Field label="계약상태" highlight={highlights.has("contract_status")}>{project.contract_status}</Field>
-        <Field label="수금상태" highlight={highlights.has("collection_status")}>{project.collection_status}</Field>
-        <Field label="검수상태" highlight={highlights.has("inspection_status")}>{project.inspection_status}</Field>
-        <Field label="사업금액" highlight={highlights.has("business_amount")}>{project.business_amount != null ? formatMoney(project.business_amount) : null}</Field>
-        <Field label="입찰 마감" highlight={highlights.has("bid_due_date")}>{formatDate(project.bid_due_date)}</Field>
-        <Field label="제안서 제출" highlight={highlights.has("proposal_due_date")}>{formatDate(project.proposal_due_date)}</Field>
-        <Field label="계약 예정" highlight={highlights.has("contract_due_date")}>{formatDate(project.contract_due_date)}</Field>
-        <Field label="계약일">{formatDate(project.contract_date)}</Field>
-        <Field label="착수 예정" highlight={highlights.has("start_due_date")}>{formatDate(project.start_due_date)}</Field>
-        <Field label="프로젝트 종료" highlight={highlights.has("project_end_date")}>{formatDate(project.project_end_date)}</Field>
-        <Field label="지급조건">{project.payment_terms}</Field>
-        <Field label="세금계산서 발행일">{formatDate(project.tax_invoice_date)}</Field>
-      </div>
+      <ProjectSummaryRow project={project} />
 
-      {(showCollection || matched.length > 0) && (
-        <CollectionSchedule schedules={schedules} matched={matched} highlightFields={highlights} />
-      )}
-      <Field label="비고">{project.memo}</Field>
+      <SectionCard title="상세 정보">
+        <DetailGrid compact>
+          <Field label="부서" highlight={highlights.has("department")}>
+            {project.department}
+          </Field>
+          <Field label="사업유형">{project.project_type}</Field>
+          <Field label="우선순위" highlight={highlights.has("priority")}>
+            {project.priority}
+          </Field>
+          <Field label="검수상태" highlight={highlights.has("inspection_status")}>
+            {project.inspection_status}
+          </Field>
+          <Field label="입찰마감" highlight={highlights.has("bid_due_date")}>
+            {formatDate(project.bid_due_date)}
+          </Field>
+          <Field label="제안서 제출" highlight={highlights.has("proposal_due_date")}>
+            {formatDate(project.proposal_due_date)}
+          </Field>
+          <Field label="계약일">{formatDate(project.contract_date)}</Field>
+          <Field label="계약예정" highlight={highlights.has("contract_due_date")}>
+            {formatDate(project.contract_due_date)}
+          </Field>
+          <Field label="착수예정" highlight={highlights.has("start_due_date")}>
+            {formatDate(project.start_due_date)}
+          </Field>
+          <Field label="종료예정" highlight={highlights.has("project_end_date")}>
+            {formatDate(project.project_end_date)}
+          </Field>
+          <Field label="세금계산서">{formatDate(project.tax_invoice_date)}</Field>
+          <Field label="지급조건">{project.payment_terms}</Field>
+        </DetailGrid>
+        <Field label="비고">{project.memo}</Field>
+      </SectionCard>
+
+      <CollectionScheduleSection schedules={project.collection_schedules ?? []} />
     </div>
   );
 }
 
-function ProjectListBody({ data, showCollection = false }) {
-  const projects = data.projects ?? [];
-  const totalCount = data.count ?? data.project_count ?? projects.length;
-  const returnedCount = data.returned_count ?? projects.length;
+function buildStatusRows(counts = {}, amounts = {}, totalCount = 0, totalAmount = 0) {
+  return Object.entries(counts).map(([label, count]) => ({
+    label,
+    count: Number(count) || 0,
+    amount: Number(amounts?.[label]) || 0,
+    ratio: formatPercent(count, totalCount),
+    amountRatioValue: toRatio(amounts?.[label], totalAmount),
+  }));
+}
+
+function SummaryStatusTable({ title, rows, totalCount, totalAmount, tone = "primary" }) {
+  if (rows.length === 0) return null;
+
   return (
-    <>
-      {data.total_business_amount != null && (
-        <div className="salesMetrics">
-          <Metric label="대상 사업" value={totalCount} />
-          <Metric label="총 사업금액" value={data.total_business_amount} money />
-          <Metric label="평균 사업금액" value={data.average_business_amount} money />
-          <Metric label="최대 사업금액" value={data.max_business_amount} money />
-        </div>
-      )}
-      <CountList title="담당자별 분포" values={data.owner_counts} amounts={data.owner_amounts} />
-      <div className="salesResultCount">
-        총 {totalCount}건{returnedCount < totalCount ? ` 중 상위 ${returnedCount}건` : ""}
+    <SectionCard title={title}>
+      <div className="dataTableWrap">
+        <table className="dataTable">
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th className="numericCell">건수</th>
+              <th className="numericCell">금액</th>
+              <th>비율</th>
+              <th>시각화</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label}>
+                <td>{row.label}</td>
+                <td className="numericCell">{formatNumber(row.count)}</td>
+                <td className="numericCell">{row.amount > 0 ? formatMoney(row.amount) : "-"}</td>
+                <td>{row.ratio}</td>
+                <td>
+                  <RatioBar value={row.amount || row.count} total={row.amount > 0 ? totalAmount : totalCount} tone={tone} />
+                </td>
+              </tr>
+            ))}
+            <tr className="dataTableTotalRow">
+              <td>합계</td>
+              <td className="numericCell">{formatNumber(totalCount)}</td>
+              <td className="numericCell">{formatMoney(totalAmount)}</td>
+              <td>100%</td>
+              <td />
+            </tr>
+          </tbody>
+        </table>
       </div>
-      {projects.length === 0 ? (
-        <div className="empty">조건에 해당하는 사업이 없습니다.</div>
-      ) : (
-        <div className="genericList">
-          {projects.map((project, index) => (
-            <ProjectCard
-              project={project}
-              showCollection={showCollection}
-              key={project.project_id ?? index}
-            />
-          ))}
+    </SectionCard>
+  );
+}
+
+function SalesSummaryDashboard({ payload }) {
+  const data = payload?.data ?? {};
+  const totalCount = Number(data.total_projects) || 0;
+  const totalAmount = Number(data.total_business_amount) || 0;
+  const contractRows = buildStatusRows(
+    data.contract_status_counts,
+    data.contract_status_amounts,
+    totalCount,
+    totalAmount,
+  );
+  const collectionRows = buildStatusRows(
+    data.collection_status_counts,
+    data.collection_status_amounts,
+    totalCount,
+    totalAmount,
+  );
+  const stageRows = buildStatusRows(
+    data.stage_counts,
+    data.stage_amounts,
+    totalCount,
+    totalAmount,
+  );
+
+  return (
+    <ResultCard
+      badge="영업 분석"
+      title={payload?.title || "전체 영업 현황 요약"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <div className="salesMetricsGrid salesMetricsGrid-4">
+        <MetricCard label="전체 사업 수" value={`${formatNumber(totalCount)}건`} />
+        <MetricCard label="전체 사업금액" value={formatMoney(totalAmount)} />
+        <MetricCard
+          label="예상 수금액"
+          value={formatMoney(data.total_expected_collection_amount)}
+        />
+        <MetricCard
+          label="미수/연체 금액"
+          value={formatMoney(data.total_overdue_amount ?? data.total_uncollected_amount)}
+        />
+      </div>
+
+      <SummaryStatusTable
+        title="계약상태 요약"
+        rows={contractRows}
+        totalCount={totalCount}
+        totalAmount={totalAmount}
+      />
+
+      <SummaryStatusTable
+        title="수금상태 요약"
+        rows={collectionRows}
+        totalCount={totalCount}
+        totalAmount={totalAmount}
+        tone="warning"
+      />
+
+      <SummaryStatusTable
+        title="사업단계 요약"
+        rows={stageRows}
+        totalCount={totalCount}
+        totalAmount={totalAmount}
+      />
+    </ResultCard>
+  );
+}
+
+function GroupSummaryTable({ payload, groups, title }) {
+  const totalProjects = Number(payload?.data?.total_projects) || 0;
+  const totalAmount = groups.reduce(
+    (sum, item) => sum + (Number(item.business_amount) || 0),
+    0,
+  );
+  const maxAmount = Math.max(
+    ...groups.map((item) => Number(item.business_amount) || 0),
+    0,
+  );
+
+  return (
+    <ResultCard
+      badge="그룹 비교"
+      title={title}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <SectionCard title="그룹 비교">
+        <div className="dataTableWrap">
+          <table className="dataTable">
+            <thead>
+              <tr>
+                <th>사업단계</th>
+                <th className="numericCell">건수</th>
+                <th className="numericCell">금액</th>
+                <th>비율</th>
+                <th>주요 상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((item) => {
+                const amount = Number(item.business_amount) || 0;
+                const isLargest = amount === maxAmount && maxAmount > 0;
+                const mainStatus =
+                  Number(item.overdue_count) > 0
+                    ? `연체 ${item.overdue_count}건`
+                    : `${item.top_collection_status || "미정"} ${item.top_collection_status_count || 0}건`;
+
+                return (
+                  <tr key={item.group}>
+                    <td>
+                      <div className="groupCell">
+                        <span>{item.group || "미정"}</span>
+                        {isLargest && <StatusBadge label="최대" tone="primary" />}
+                      </div>
+                    </td>
+                    <td className="numericCell">{formatNumber(item.project_count)}건</td>
+                    <td className="numericCell">{formatMoney(amount)}</td>
+                    <td>
+                      <div className="ratioCell">
+                        <span>{formatPercent(amount, totalAmount)}</span>
+                        <RatioBar value={amount} total={totalAmount} />
+                      </div>
+                    </td>
+                    <td>{mainStatus}</td>
+                  </tr>
+                );
+              })}
+              <tr className="dataTableTotalRow">
+                <td>합계</td>
+                <td className="numericCell">{formatNumber(totalProjects)}건</td>
+                <td className="numericCell">{formatMoney(totalAmount)}</td>
+                <td>100%</td>
+                <td />
+              </tr>
+            </tbody>
+          </table>
         </div>
-      )}
-    </>
+      </SectionCard>
+    </ResultCard>
+  );
+}
+
+function buildCollectionRows(projects = []) {
+  return projects.flatMap((project) =>
+    (project.matched_installments ?? []).map((schedule) => ({
+      key: `${project.project_id}-${schedule.type}-${schedule.due_date}`,
+      project_name: project.project_name,
+      customer_name: project.customer_name,
+      due_date: schedule.due_date,
+      amount: schedule.amount,
+      status: schedule.status,
+      owner_name: project.owner_name,
+    })),
+  );
+}
+
+function CollectionSummaryTable({ payload }) {
+  const data = payload?.data ?? {};
+  const rows = buildCollectionRows(data.projects ?? []);
+  const overdueRows = rows.filter((row) => ["연체", "미수"].some((item) => row.status?.includes(item)));
+
+  return (
+    <ResultCard
+      badge="수금 분석"
+      title={payload?.title || "수금/미수 분석"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <div className="salesMetricsGrid salesMetricsGrid-4">
+        <MetricCard
+          label="총 예정 수금액"
+          value={formatMoney(data.total_expected_collection_amount ?? data.total_overdue_amount)}
+        />
+        <MetricCard label="수금 완료" value={formatMoney(0)} />
+        <MetricCard
+          label="미수/연체"
+          value={formatMoney(
+            overdueRows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0),
+          )}
+        />
+        <MetricCard label="이번 달 예정 건수" value={`${formatNumber(rows.length)}건`} />
+      </div>
+
+      <SectionCard title="수금 예정/리스크 목록">
+        <div className="dataTableWrap">
+          <table className="dataTable">
+            <thead>
+              <tr>
+                <th>사업명</th>
+                <th>고객사</th>
+                <th>예정일</th>
+                <th className="numericCell">예정금액</th>
+                <th>수금상태</th>
+                <th>담당자</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="emptyTableCell">
+                    조회된 수금 항목이 없습니다.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => (
+                  <tr key={row.key}>
+                    <td>{row.project_name || "-"}</td>
+                    <td>{row.customer_name || "-"}</td>
+                    <td>{formatDate(row.due_date)}</td>
+                    <td className="numericCell">{formatMoney(row.amount)}</td>
+                    <td>
+                      <StatusBadge label={row.status} />
+                    </td>
+                    <td>{row.owner_name || "-"}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </SectionCard>
+    </ResultCard>
+  );
+}
+
+function getDeadlineItems(projects = [], dateField) {
+  return projects
+    .map((project) => {
+      const dateValue = project?.[dateField];
+      if (!dateValue) return null;
+
+      const target = new Date(String(dateValue).slice(0, 10));
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const diff = Math.ceil((target - today) / (1000 * 60 * 60 * 24));
+
+      return {
+        ...project,
+        deadlineType: DATE_FIELD_LABELS[dateField] || dateField,
+        dday: diff,
+        dateValue,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.dday - b.dday);
+}
+
+function DeadlineTimeline({ payload }) {
+  const data = payload?.data ?? {};
+  const dateField = data?.date_field || data?.filters?.date_field;
+  const items = getDeadlineItems(data.projects ?? [], dateField);
+
+  return (
+    <ResultCard
+      badge="일정 분석"
+      title={payload?.title || "마감/일정 분석"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <SectionCard title="우선순위 일정">
+        <div className="timelineList">
+          {items.length === 0 ? (
+            <div className="empty">조회된 일정이 없습니다.</div>
+          ) : (
+            items.map((item) => (
+              <div className="timelineItem" key={`${item.project_id}-${item.dateValue}`}>
+                <div className="timelineBadgeColumn">
+                  <StatusBadge
+                    label={item.dday >= 0 ? `D-${item.dday}` : `D+${Math.abs(item.dday)}`}
+                    tone={item.dday <= 3 ? "danger" : item.dday <= 7 ? "warning" : "neutral"}
+                  />
+                </div>
+                <div className="timelineContent">
+                  <div className="timelineTitle">{item.project_name || "사업명 미정"}</div>
+                  <div className="timelineMeta">
+                    {item.deadlineType} · {formatDate(item.dateValue)} · {item.owner_name || "담당자 미정"}
+                  </div>
+                </div>
+                <div className="timelineStatus">
+                  <StatusBadge label={item.contract_status || item.sales_stage || "확인 필요"} />
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </SectionCard>
+    </ResultCard>
+  );
+}
+
+function isDeadlinePayload(payload) {
+  const dateField = payload?.data?.date_field || payload?.data?.filters?.date_field;
+  return Boolean(dateField && DATE_FIELD_LABELS[dateField]);
+}
+
+function ProjectListCards({ payload }) {
+  const projects = payload?.data?.projects ?? [];
+
+  return (
+    <ResultCard
+      badge="사업 목록"
+      title={payload?.title || "사업 조회 결과"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <div className="projectListCards">
+        {projects.length === 0 ? (
+          <div className="empty">조건에 맞는 사업이 없습니다.</div>
+        ) : (
+          projects.map((project, index) => (
+            <div className="projectListCard" key={project.project_id ?? index}>
+              <div className="projectListCardHeader">
+                <div>
+                  <div className="projectListCardTitle">{project.project_name || "사업명 미정"}</div>
+                  <div className="projectListCardMeta">
+                    {project.customer_name || "고객사 미정"}
+                    {project.project_id ? ` · ${project.project_id}` : ""}
+                  </div>
+                </div>
+                <StatusBadge label={project.contract_status || project.sales_stage || "미정"} />
+              </div>
+              <div className="projectListCardGrid">
+                <div>담당자 {project.owner_name || "-"}</div>
+                <div>사업금액 {formatMoney(project.business_amount)}</div>
+                <div>제안서 제출 {formatDate(project.proposal_due_date)}</div>
+                <div>계약예정 {formatDate(project.contract_due_date)}</div>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </ResultCard>
   );
 }
 
 export function SalesSummaryRenderer({ payload }) {
-  const data = payload?.data ?? {};
-  return (
-    <ResultCard badge="영업 분석" title={payload?.title || "전체 영업 현황"} message={payload?.message}>
-      <div className="salesMetrics">
-        <Metric label="전체 사업" value={data.total_projects} />
-        <Metric label="전체 사업금액" value={data.total_business_amount} money />
-        <Metric label="미수 예정금액" value={data.total_uncollected_amount} money />
-      </div>
-      <CountList title="사업 단계" values={data.stage_counts} amounts={data.stage_amounts} />
-      <CountList title="계약 상태" values={data.contract_status_counts} />
-      <CountList title="수금 상태" values={data.collection_status_counts} />
-      <CountList title="검수 상태" values={data.inspection_status_counts} />
-    </ResultCard>
-  );
+  return <SalesSummaryDashboard payload={payload} />;
 }
 
 export function SalesPipelineRenderer({ payload }) {
-  const data = payload?.data ?? {};
+  const stages = (payload?.data?.stages ?? []).map((stage) => ({
+    group: stage.sales_stage,
+    project_count: stage.count,
+    business_amount: stage.business_amount,
+    top_collection_status: "단계 집계",
+    top_collection_status_count: stage.count,
+    overdue_count: 0,
+  }));
+
   return (
-    <ResultCard badge="영업 분석" title={payload?.title || "사업 단계 현황"} message={payload?.message}>
-      <div className="genericList">
-        {(data.stages ?? []).map((stage) => (
-          <div className="dataItem salesPipelineItem" key={stage.sales_stage}>
-            <div><div className="itemTitle">{stage.sales_stage}</div><div className="itemSubtitle">{stage.count}건</div></div>
-            <strong>{formatMoney(stage.business_amount)}</strong>
-          </div>
-        ))}
-      </div>
-    </ResultCard>
+    <GroupSummaryTable
+      payload={payload}
+      groups={stages}
+      title={payload?.title || "사업 단계별 현황"}
+    />
   );
 }
 
 export function SalesProjectListRenderer({ payload }) {
-  return (
-    <ResultCard badge="영업 사업 목록" title={payload?.title || "사업 조회 결과"} message={payload?.message}>
-      <ProjectListBody data={payload?.data ?? {}} />
-    </ResultCard>
+  return isDeadlinePayload(payload) ? (
+    <DeadlineTimeline payload={payload} />
+  ) : (
+    <ProjectListCards payload={payload} />
   );
 }
 
 export function SalesCollectionListRenderer({ payload }) {
-  const data = payload?.data ?? {};
-  return (
-    <ResultCard badge="수금 관리" title={payload?.title || "수금 일정"} message={payload?.message}>
-      <div className="salesCallout">
-        대상 금액 <strong>{formatMoney(data.total_expected_collection_amount ?? data.total_overdue_amount)}</strong>
-      </div>
-      <ProjectListBody data={data} showCollection />
-    </ResultCard>
-  );
+  return <CollectionSummaryTable payload={payload} />;
 }
 
 export function SalesAmountSummaryRenderer({ payload }) {
   const data = payload?.data ?? {};
-  const amount = data.total_business_amount ?? data.expected_revenue ?? data.total_expected_collection_amount;
+
   return (
-    <ResultCard badge="금액 분석" title={payload?.title || "영업 금액 분석"} message={payload?.message}>
-      <DirectAnswerCard answer={data.answer} />
-      <div className="salesMetrics">
-        <Metric label="대상 사업" value={data.count ?? data.project_count ?? 0} />
-        <Metric label={data.expected_revenue != null ? "예상 수금액" : "사업금액 합계"} value={amount} money />
+    <ResultCard
+      badge="금액 분석"
+      title={payload?.title || "금액 분석"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <ProjectFieldAnswer answer={data.answer} answers={data.answers} />
+      <div className="salesMetricsGrid salesMetricsGrid-2">
+        <MetricCard
+          label="대상 사업 수"
+          value={`${formatNumber(data.count ?? data.project_count ?? 0)}건`}
+        />
+        <MetricCard
+          label="합계 금액"
+          value={formatMoney(
+            data.total_business_amount ??
+              data.expected_revenue ??
+              data.total_expected_collection_amount,
+          )}
+        />
       </div>
-      <ProjectListBody data={data} showCollection={data.expected_revenue != null} />
+      <ProjectListCards payload={payload} />
     </ResultCard>
   );
 }
 
 export function SalesRankingRenderer({ payload }) {
-  const data = payload?.data ?? {};
+  const rows = payload?.data?.managers ?? [];
+
   return (
-    <ResultCard badge="금액 분석" title={payload?.title || "담당자별 순위"} message={payload?.message}>
-      <div className="genericList">
-        {(data.managers ?? []).map((manager, index) => (
-          <div className="dataItem salesRankingRow" key={manager.owner_name}>
-            <span className="salesRank">{index + 1}</span>
-            <div><div className="itemTitle">{manager.owner_name}</div><div className="itemSubtitle">{manager.project_count}건</div></div>
-            <strong>{formatMoney(manager.amount)}</strong>
-          </div>
-        ))}
-      </div>
+    <ResultCard
+      badge="순위 분석"
+      title={payload?.title || "담당자 순위"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <SectionCard title="담당자별 순위">
+        <div className="dataTableWrap">
+          <table className="dataTable">
+            <thead>
+              <tr>
+                <th>순위</th>
+                <th>담당자</th>
+                <th className="numericCell">건수</th>
+                <th className="numericCell">금액</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((item, index) => (
+                <tr key={item.owner_name ?? index}>
+                  <td>{index + 1}</td>
+                  <td>{item.owner_name || "미정"}</td>
+                  <td className="numericCell">{formatNumber(item.project_count)}건</td>
+                  <td className="numericCell">{formatMoney(item.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </SectionCard>
     </ResultCard>
   );
 }
 
 export function SalesGroupSummaryRenderer({ payload }) {
-  const data = payload?.data ?? {};
-  const legacyDepartments = (data.departments ?? []).map((item) => ({
-    group: item.department,
-    project_count: item.project_count,
-    business_amount: item.amount,
-  }));
-  const groups = data.groups ?? legacyDepartments;
-  const groupLabels = {
-    department: "부서",
-    owner_name: "담당자",
-    sales_stage: "사업 단계",
-    contract_status: "계약 상태",
-    collection_status: "수금 상태",
-    inspection_status: "검수 상태",
-    priority: "우선순위",
-    date: "날짜",
-  };
-  const groupLabel = groupLabels[data.group_by] ?? "구분";
   return (
-    <ResultCard badge="영업 분석" title={payload?.title || `${groupLabel}별 영업 현황`} message={payload?.message}>
-      <div className="salesMetrics">
-        <Metric label="대상 사업" value={data.total_projects ?? 0} />
-        <Metric label="그룹 수" value={groups.length} />
-      </div>
-      <div className="genericList">
-        {groups.map((item, index) => (
-          <div className="dataItem salesPipelineItem" key={`${item.group ?? "미정"}-${index}`}>
-            <div>
-              <div className="itemTitle">{item.group ?? "미정"}</div>
-              <div className="itemSubtitle">{numberFormatter.format(Number(item.project_count) || 0)}건</div>
-            </div>
-            <div>
-              <strong>{formatMoney(item.business_amount)}</strong>
-              {item.uncollected_amount != null && (
-                <div className="itemSubtitle">미수 {formatMoney(item.uncollected_amount)}</div>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-    </ResultCard>
+    <GroupSummaryTable
+      payload={payload}
+      groups={payload?.data?.groups ?? []}
+      title={payload?.title || "그룹별 영업 현황"}
+    />
   );
 }
 
 export function SalesProjectDetailRenderer({ payload }) {
   const data = payload?.data ?? {};
+
   return (
-    <ResultCard badge="영업 사업 상세" title={payload?.title || "사업 상세 정보"} message={payload?.message}>
+    <ResultCard
+      badge="사업 상세"
+      title={payload?.title || "사업 상세 조회"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
       {!data.found || !data.project ? (
         <div className="empty">사업 정보를 찾지 못했습니다.</div>
       ) : (
         <>
-          <DirectAnswerCard answer={data.answer} answers={data.answers} />
-          <section className="salesSection">
-            <div className="salesSectionTitle">참고 정보</div>
-            <ProjectCard project={data.project} showCollection />
-          </section>
+          <ProjectFieldAnswer answer={data.answer} answers={data.answers} />
+          <ProjectDetailCard project={data.project} />
         </>
       )}
     </ResultCard>
@@ -336,16 +753,31 @@ export function SalesProjectDetailRenderer({ payload }) {
 }
 
 export function SalesRecommendationsRenderer({ payload }) {
-  const data = payload?.data ?? {};
+  const rows = payload?.data?.recommendations ?? [];
+
   return (
-    <ResultCard badge="영업 추천" title={payload?.title || "영업 추천 업무"} message={payload?.message}>
-      <div className="genericList">
-        {(data.recommendations ?? []).map((item, index) => (
-          <div className={`dataItem salesRecommendation salesPriority-${item.priority || "normal"}`} key={`${item.project_id}-${index}`}>
-            <div className="itemTitle">{item.project_name || "사업명 미정"}</div>
-            <Field label="담당자">{item.owner_name}</Field>
-            <Field label="추천 이유">{item.reason}</Field>
-            <Field label="추천 업무">{item.suggested_action}</Field>
+    <ResultCard
+      badge="추천"
+      title={payload?.title || "영업 추천 업무"}
+      message={payload?.message}
+      className="salesResultCard"
+    >
+      <div className="projectListCards">
+        {rows.map((item, index) => (
+          <div className="projectListCard" key={`${item.project_id}-${index}`}>
+            <div className="projectListCardHeader">
+              <div>
+                <div className="projectListCardTitle">{item.project_name || "사업명 미정"}</div>
+                <div className="projectListCardMeta">{item.owner_name || "담당자 미정"}</div>
+              </div>
+              <StatusBadge label={item.priority || "normal"} />
+            </div>
+            <div className="recommendationText">
+              <strong>이유</strong> {item.reason}
+            </div>
+            <div className="recommendationText">
+              <strong>추천 업무</strong> {item.suggested_action}
+            </div>
           </div>
         ))}
       </div>

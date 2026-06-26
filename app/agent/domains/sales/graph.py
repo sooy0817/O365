@@ -476,6 +476,7 @@ class SalesGraphRunner:
     async def build_query_spec(self, state: SalesGraphState) -> SalesGraphState:
         decision = state.decision
         arguments = dict(decision.arguments or {}) if decision else {}
+
         query_spec = {
             "tool_name": decision.tool_name.value if decision and decision.tool_name else None,
             "intent": decision.intent.value if decision and decision.intent else None,
@@ -487,16 +488,23 @@ class SalesGraphRunner:
             "filter_keys": sorted(
                 key
                 for key, value in arguments.items()
-                if key not in {"keyword", "group_by", "group_date_field"} and value not in (None, "", [])
+                if key not in {"keyword", "group_by", "group_date_field"}
+                and value not in (None, "", [])
             ),
             "group_keys": sorted(
                 key
                 for key, value in arguments.items()
-                if key in {"group_by", "group_date_field"} and value not in (None, "", [])
+                if key in {"group_by", "group_date_field"}
+                and value not in (None, "", [])
             ),
         }
+
         with trace_step(
             name="sales-build-query-spec",
+            input_data={
+                "decision_arguments": decision.arguments if decision else {},
+                "normalized_arguments": arguments,
+            },
             metadata={
                 "component": "sales-query-spec",
                 "thread_id": state.thread_id,
@@ -505,11 +513,17 @@ class SalesGraphRunner:
                 "has_keyword": query_spec["has_keyword"],
                 "filter_keys": query_spec["filter_keys"],
                 "group_keys": query_spec["group_keys"],
+                "date_basis": arguments.get("date_basis"),
+                "date_field": arguments.get("date_field"),
+                "date_from": arguments.get("date_from"),
+                "date_to": arguments.get("date_to"),
+                "period": arguments.get("period"),
             },
             tags=["sales", "graph", "query-spec"],
         ) as trace:
             trace.update(output=query_spec)
             state.query_spec = query_spec
+
         return state
 
     async def build_project_lookup_spec(self, state: SalesGraphState) -> SalesGraphState:
@@ -703,28 +717,51 @@ class SalesGraphRunner:
         if tool is None:
             return await self._execute_direct_tool(state)
 
+        arguments = dict(state.query_spec.get("arguments") or {})
+
         with trace_step(
             name="sales-execute-query",
-            input_data={"tool": "query_sales_projects"},
+            input_data={
+                "tool_name": "query_sales_projects",
+                "arguments": arguments,
+                "query_spec": state.query_spec,
+            },
             metadata={
                 "component": "sales-query-engine",
                 "thread_id": state.thread_id,
                 "tool_name": "query_sales_projects",
                 "selection_reason": state.decision.reason if state.decision else None,
                 "applied_filters": state.query_spec.get("filter_keys", []),
-                "keyword": (state.query_spec.get("arguments") or {}).get("keyword"),
+                "keyword": arguments.get("keyword"),
+                "date_basis": arguments.get("date_basis"),
+                "date_field": arguments.get("date_field"),
+                "date_from": arguments.get("date_from"),
+                "date_to": arguments.get("date_to"),
+                "period": arguments.get("period"),
+                "within_days": arguments.get("within_days"),
             },
             tags=["sales", "query-engine"],
         ) as trace:
             result = self._coerce_tool_response(
-                await tool.ainvoke(state.query_spec.get("arguments") or {})
+                await tool.ainvoke(arguments)
             )
+
+            payload = result.get("payload") if isinstance(result, dict) else {}
+            data = payload.get("data") if isinstance(payload, dict) else {}
+
             trace.update(
                 output={
                     "payload_type": self._payload_type(result),
                     "success": self._success_value(result),
+                    "title": payload.get("title") if isinstance(payload, dict) else None,
+                    "message": payload.get("message") if isinstance(payload, dict) else None,
+                    "count": data.get("count") if isinstance(data, dict) else None,
+                    "returned_count": data.get("returned_count") if isinstance(data, dict) else None,
+                    "filters": data.get("filters") if isinstance(data, dict) else None,
+                    "projects_preview": (data.get("projects") or [])[:3] if isinstance(data, dict) else [],
                 }
             )
+
             return result
 
     async def execute_summary_engine(self, state: SalesGraphState) -> dict[str, Any]:
@@ -747,10 +784,19 @@ class SalesGraphRunner:
             result = self._coerce_tool_response(
                 await tool.ainvoke(state.query_spec.get("arguments") or {})
             )
+            payload = result.get("payload") if isinstance(result, dict) else {}
+            data = payload.get("data") if isinstance(payload, dict) else {}
+
             trace.update(
                 output={
                     "payload_type": self._payload_type(result),
                     "success": self._success_value(result),
+
+                    "filters": data.get("filters"),
+                    "metric_summary": data.get("metric_summary"),
+
+                    "total_projects": data.get("total_projects"),
+                    "total_expected_collection_amount": data.get("total_expected_collection_amount"),
                 }
             )
             return result
@@ -932,10 +978,15 @@ class SalesGraphRunner:
             **temporal_scope,
         }
 
-        for key in ("requested_fields", "aggregation", "metric", "date_basis"):
+        for key in ("requested_fields", "aggregation", "metric"):
             value = frame.get(key)
             if value not in (None, "", []):
                 arguments[key] = value
+
+        date_basis = frame.get("date_basis")
+        if date_basis not in (None, "", []):
+            arguments["date_field"] = date_basis
+            arguments["date_basis"] = date_basis
 
         confidence = max(float(frame.get("confidence") or 0.0), 0.8)
         reason = frame.get("reason") or "Semantic planner 결과를 실행 계획으로 매핑했습니다."

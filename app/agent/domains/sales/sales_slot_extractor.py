@@ -4,6 +4,12 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.observability.langfuse_tracing import get_langchain_config
+from app.agent.domains.sales.slot_aliases import (
+    date_basis_alias_prompt_lines,
+    date_basis_prompt_lines,
+    infer_date_basis_from_text,
+    requested_field_prompt_lines,
+)
 
 
 class SalesSlotPlan(BaseModel):
@@ -19,9 +25,49 @@ class SalesSlotPlan(BaseModel):
     continue_previous_scope: bool = False
 
 
+def normalize_sales_slot_plan(
+    user_message: str,
+    plan: SalesSlotPlan,
+) -> SalesSlotPlan:
+    """
+    LLM 결과를 도메인 규칙으로 보정한다.
+
+    원칙:
+    - temporal_scope는 기간만 담당한다.
+    - date_basis는 날짜 기준 필드만 담당한다.
+    - LLM이 temporal_scope.date_field를 넣어도 제거한다.
+    - 사용자 발화에서 명확한 날짜 기준이 있으면 date_basis를 확정한다.
+    """
+
+    plan.temporal_scope.pop("date_field", None)
+
+    inferred_date_basis = infer_date_basis_from_text(user_message)
+    if inferred_date_basis:
+        plan.date_basis = inferred_date_basis
+
+    return plan
+
+
 SALES_SLOT_EXAMPLES = """
 예시:
-사용자: 이번 달 예상 수금액 알려줘
+사용자: 3일 내 입찰 마감인 사업 알려줘
+반환:
+{
+  "filters": {},
+  "temporal_scope": {
+    "within_days": 3
+  },
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": "bid_due_date",
+  "continue_previous_scope": false
+}
+
+사용자: 이번 달 계약 예정 사업 보여줘
 반환:
 {
   "filters": {},
@@ -32,9 +78,9 @@ SALES_SLOT_EXAMPLES = """
   "group_date_field": null,
   "project_name_candidate": null,
   "requested_fields": [],
-  "aggregation": "sum",
-  "metric": "collection_amount",
-  "date_basis": "collection_due",
+  "aggregation": null,
+  "metric": null,
+  "date_basis": "contract_due_date",
   "continue_previous_scope": false
 }
 
@@ -86,24 +132,6 @@ SALES_SLOT_EXAMPLES = """
   "date_basis": null,
   "continue_previous_scope": false
 }
-
-사용자: 이번 달 계약 예정 사업 보여줘
-반환:
-{
-  "filters": {},
-  "temporal_scope": {
-    "period": "this_month",
-    "date_field": "contract_due_date"
-  },
-  "group_by": null,
-  "group_date_field": null,
-  "project_name_candidate": null,
-  "requested_fields": [],
-  "aggregation": null,
-  "metric": null,
-  "date_basis": null,
-  "continue_previous_scope": false
-}
 """
 
 
@@ -132,24 +160,25 @@ tool 이름은 절대 고르지 않는다.
 - metric
 - date_basis
 
-주요 날짜 필드:
-- bid_due_date: 입찰 마감일
-- proposal_due_date: 제안서 제출일
-- contract_due_date: 계약 예정일
-- contract_date: 계약일
-- start_due_date: 착수 예정일
-- project_end_date: 프로젝트 종료일
-- advance_due_date: 선금 예정일
-- interim_due_date: 중도금 예정일
-- balance_due_date: 잔금 예정일
-- tax_invoice_date: 세금계산서 발행일
+중요 원칙:
+- temporal_scope에는 기간 정보만 넣는다.
+- temporal_scope에는 date_field를 넣지 않는다.
+- 날짜 기준 필드는 date_basis에 넣는다.
+- 날짜 기준이 불명확하면 date_basis는 null로 둔다.
+- "마감"만 있고 입찰/제안서/계약/종료 등 기준이 없으면 date_basis는 null이다.
+- "입찰 마감", "계약 예정", "제안서 제출"처럼 기준이 명확하면 date_basis를 반드시 채운다.
+
+사용 가능한 날짜 기준:
+{date_basis_prompt_lines()}
+
+날짜 기준 표현 매핑:
+{date_basis_alias_prompt_lines()}
 
 temporal_scope 예시:
 - {{"period": "this_month"}}
 - {{"period": "this_week"}}
 - {{"period": "next_week"}}
 - {{"within_days": 3}}
-- {{"date_field": "bid_due_date", "period": "this_week"}}
 
 filters 예시:
 - {{"contract_status": "진행중"}}
@@ -168,58 +197,20 @@ group_by 값:
 - date
 
 requested_fields 매핑:
-- 사업금액/금액/매출액 -> business_amount
-- 입찰마감/입찰마감일 -> bid_due_date
-- 제안서 제출/제안서 제출일 -> proposal_due_date
-- 계약 예정/계약예정일 -> contract_due_date
-- 프로젝트 종료/종료일 -> project_end_date
-- 선금/선금액 -> advance_amount
-- 중도금/중도금액 -> interim_amount
-- 잔금/잔금액 -> balance_amount
-- 담당자 -> owner_name
-- 부서 -> department
-- 계약상태 -> contract_status
-- 수금상태 -> collection_status
-- 검수상태 -> inspection_status
+{requested_field_prompt_lines()}
 
-규칙:
-- 사용자가 "이번 주", "이번 달", "3일 이내"처럼 기간을 말하면 temporal_scope에 period 또는 within_days를 넣는다.
-- 날짜 기준이 명확하면 temporal_scope에 date_field를 함께 넣는다.
-- 날짜 기준이 불명확하면 temporal_scope에는 기간만 넣고 date_field는 넣지 않는다.
-- "마감"만 있는 경우 date_field는 넣지 않는다.
-- "담당자별", "부서별", "상태별", "단계별"이면 group_by를 채운다.
-- 특정 사업명이 보이면 project_name_candidate를 채운다.
-continue_previous_scope는 사용자가 직전 결과를 명확히 이어받는 표현을 쓴 경우에만 true로 한다.
+집계 규칙:
+- 금액/합계/총액/얼마 -> aggregation="sum"
+- 평균 -> aggregation="avg"
+- 건수/몇 건 -> aggregation="count"
+- 수금 금액 -> metric="collection_amount"
+- 사업금액/매출/계약금액 -> metric="business_amount"
 
-true 예시:
-- 그중에서 진행중인 것만
-- 거기서 담당자별로 나눠줘
-- 방금 결과에서 1억 이상만
-- 위 목록 중 이번 주 마감만
-- 그 조건 그대로 합계 보여줘
-- 이어서 상세 보여줘
-
-false 예시:
-- 전체 영업 현황 요약해줘
-- 영업 현황 보여줘
-- 이번 달 수금 예정 보여줘
-- 계약 예정 사업 보여줘
-- 사업 단계별 현황 보여줘
-- 담당자별 실적 보여줘
-- 조건 초기화
-- 전체로 다시 보여줘
-
-주의:
-새로운 분석 주제, 전체/요약/현황/대시보드 요청은 절대 이전 scope를 이어받지 않는다.
-사용자 발화에 '그중', '거기서', '방금', '위 결과', '이 조건 그대로', '이어성' 같은 참조 표현이 없으면 기본값은 false다.
-- 사용자가 금액/합계/총액/얼마/평균/건수처럼 집계값을 물으면 aggregation을 채운다.
-- 합계/총액/얼마/금액은 aggregation="sum"으로 둔다.
-- 평균은 aggregation="avg"로 둔다.
-- 건수/몇 건은 aggregation="count"로 둔다.
-- 집계 대상이 수금이면 metric="collection_amount"로 둔다.
-- 집계 대상이 사업금액/매출/계약금액이면 metric="business_amount"로 둔다.
-- 수금 예정/예상 수금처럼 수금 예정일 기준이면 date_basis="collection_due"로 둔다.
-- 기간이 있으면 temporal_scope에 period를 넣는다.
+continue_previous_scope 규칙:
+- 직전 결과를 명확히 이어받는 표현이 있으면 true다.
+- 예: 그중에서, 거기서, 방금 결과에서, 위 목록 중, 그 조건 그대로, 이어서
+- 새로운 분석 주제, 전체/요약/현황/대시보드 요청은 false다.
+- 참조 표현이 없으면 기본값은 false다.
 
 {SALES_SLOT_EXAMPLES}
 """
@@ -249,6 +240,7 @@ class SalesSlotExtractor:
         )
 
         if isinstance(result, SalesSlotPlan):
-            return result
+            return normalize_sales_slot_plan(user_message, result)
 
-        return SalesSlotPlan.model_validate(result)
+        plan = SalesSlotPlan.model_validate(result)
+        return normalize_sales_slot_plan(user_message, plan)

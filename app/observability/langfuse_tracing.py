@@ -87,9 +87,16 @@ class TraceHandle:
         except Exception as error:
             print("[Langfuse Update Error]", error)
 
+    def set_output(self, output: Any, metadata: dict[str, Any] | None = None) -> None:
+        payload: dict[str, Any] = {
+            "output": sanitize(output),
+        }
+        if metadata:
+            payload["metadata"] = sanitize(metadata)
+        self.update(**payload)
+
     def event(self, name: str, **data: Any) -> None:
         self.update(metadata={name: sanitize(data)})
-
 
 @contextmanager
 def trace_request(
@@ -169,13 +176,17 @@ def trace_step(
         from langfuse import get_client
 
         client = get_client()
-        safe_input = (
-            sanitize(input_data)
-            if settings.capture_content
-            else {"content": "[REDACTED]", "length": len(str(input_data))}
-            if input_data is not None
-            else None
-        )
+
+        if input_data is None:
+            safe_input = None
+        elif settings.capture_content:
+            safe_input = sanitize(input_data)
+        else:
+            safe_input = {
+                "content": "[REDACTED]",
+                "length": len(str(input_data)),
+            }
+
         safe_metadata = sanitize(metadata or {})
         safe_metadata["capture_content"] = settings.capture_content
         if tags:
@@ -197,6 +208,7 @@ def trace_step(
 
     try:
         yield TraceHandle(span)
+
     except Exception as error:
         safe_message = str(sanitize(str(error)))[:1000]
         try:
@@ -212,12 +224,12 @@ def trace_step(
         except Exception as update_error:
             print("[Langfuse Step Error Update Error]", update_error)
         raise
+
     finally:
         try:
             stack.close()
         except Exception as error:
             print("[Langfuse Step Close Error]", error)
-
 
 def get_langchain_callbacks() -> list[Any]:
     settings = get_langfuse_settings()

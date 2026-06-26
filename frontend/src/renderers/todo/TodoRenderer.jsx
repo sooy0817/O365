@@ -1,6 +1,7 @@
 import Field from "../../components/common/Field";
 import OpenLink from "../../components/common/OpenLink";
 import ResultCard from "../../components/common/ResultCard";
+import SummaryCard from "../../components/common/SummaryCard";
 import { formatDateTime } from "../../utils/formatters";
 
 export function TodoListRenderer({ payload }) {
@@ -11,7 +12,7 @@ export function TodoListRenderer({ payload }) {
   return (
     <ResultCard badge="To Do 조회" title={title}>
       {tasks.length === 0 ? (
-        <div className="empty">등록된 To Do가 없어요.</div>
+        <div className="empty">등록된 To Do가 없습니다.</div>
       ) : (
         <div className="genericList">
           {tasks.map((task, index) => (
@@ -40,7 +41,12 @@ export function TodoCreatedRenderer({ payload }) {
   const title = payload?.title || "To Do 생성 완료";
 
   return (
-    <ResultCard badge="To Do 생성" title={`✅ ${title}`}>
+    <ResultCard badge="To Do 생성" title={title}>
+      <SummaryCard
+        eyebrow="핵심 요약"
+        title={task.title || task.subject || title}
+        meta={[task.status || null, task.list_name || task.listName || null]}
+      />
       <Field label="제목">{task.title || task.subject}</Field>
       <Field label="기한">
         {task.due || task.dueDateTime
@@ -62,7 +68,7 @@ export function TodoListsRenderer({ payload }) {
   return (
     <ResultCard badge="To Do 목록" title={title}>
       {lists.length === 0 ? (
-        <div className="empty">To Do 목록이 없어요.</div>
+        <div className="empty">To Do 목록이 없습니다.</div>
       ) : (
         <div className="genericList">
           {lists.map((list, index) => (
@@ -83,7 +89,7 @@ export function TodoCompletedRenderer({ payload }) {
   const title = payload?.title || "To Do 완료";
 
   return (
-    <ResultCard badge="To Do 완료" title={`✅ ${title}`}>
+    <ResultCard badge="To Do 완료" title={title}>
       <div className="content">작업을 완료했습니다.</div>
       {result.id && <Field label="작업 ID">{result.id}</Field>}
     </ResultCard>
@@ -95,10 +101,9 @@ export function TodoDeletedRenderer({ payload }) {
   const title = payload?.title || "To Do 삭제";
 
   return (
-    <ResultCard badge="To Do 삭제" title={`✅ ${title}`}>
+    <ResultCard badge="To Do 삭제" title={title}>
       <div className="content">작업을 삭제했습니다.</div>
       {result.id && <Field label="작업 ID">{result.id}</Field>}
     </ResultCard>
   );
 }
-

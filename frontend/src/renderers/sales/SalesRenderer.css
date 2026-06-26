@@ -1,212 +1,345 @@
-.salesMetrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+.salesResultCard {
+  gap: 14px;
 }
 
-.salesMetricsCompact {
+.salesMetricsGrid {
+  display: grid;
+  gap: 12px;
+}
+
+.salesMetricsGrid-4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.salesMetric {
-  min-width: 0;
-  padding: 12px;
-  border-radius: 10px;
-  background: #f4f3ff;
+.salesMetricsGrid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.salesMetricLabel {
-  color: #6b7280;
+.metricCard {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px;
+  text-align: left;
+}
+
+.metricCardLabel {
+  color: #64748b;
   font-size: 12px;
+  line-height: 1.4;
 }
 
-.salesMetricValue {
-  margin-top: 4px;
-  color: #242424;
-  font-size: 15px;
-  font-weight: 700;
-  overflow-wrap: anywhere;
-}
-
-.salesDirectAnswer {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.salesDirectAnswerItem {
-  padding: 14px 16px;
-  border: 1px solid #d8d7ff;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #f8f7ff 0%, #eef7ff 100%);
-  box-shadow: 0 6px 18px rgba(70, 71, 117, 0.08);
-}
-
-.salesDirectAnswerLabel {
-  color: #5b5fc7;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.salesDirectAnswerValue {
-  margin-top: 6px;
+.metricCardValue {
+  margin-top: 8px;
   color: #111827;
   font-size: 22px;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  line-height: 1.25;
   overflow-wrap: anywhere;
 }
 
-.salesSection {
-  margin-top: 2px;
+.metricCardHelper {
+  margin-top: 6px;
+  color: #9ca3af;
+  font-size: 12px;
 }
 
-.salesSectionTitle,
-.salesResultCount {
-  margin-bottom: 8px;
-  color: #6b7280;
+.sectionCard {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.sectionCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 10px;
+}
+
+.sectionCardTitle {
+  font-size: 15px;
+  font-weight: 700;
+  color: #111827;
+}
+
+.sectionCardBody {
+  padding: 0 16px 16px;
+}
+
+.dataTableWrap {
+  overflow-x: auto;
+}
+
+.dataTable {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.dataTable th,
+.dataTable td {
+  padding: 12px 10px;
+  border-top: 1px solid #eef2f7;
+  text-align: left;
+  vertical-align: middle;
+  color: #111827;
   font-size: 13px;
+}
+
+.dataTable thead th {
+  border-top: 0;
+  color: #64748b;
+  font-size: 12px;
   font-weight: 600;
 }
 
-.salesChips {
-  display: flex;
-  flex-wrap: wrap;
+.dataTableTotalRow td {
+  font-weight: 700;
+  background: #fafcff;
+}
+
+.numericCell {
+  text-align: right !important;
+}
+
+.emptyTableCell {
+  color: #64748b !important;
+  text-align: center !important;
+}
+
+.ratioCell {
+  display: grid;
   gap: 6px;
 }
 
-.salesChip,
-.salesStage,
-.salesPriority {
-  padding: 4px 8px;
+.ratioBar {
+  height: 8px;
+  width: 100%;
+  overflow: hidden;
   border-radius: 999px;
-  background: #eeedff;
-  color: #464775;
-  font-size: 12px;
-  white-space: nowrap;
+  background: #edf2f7;
 }
 
-.salesProjectHeader,
-.salesPipelineItem {
+.ratioBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background: #0f766e;
+}
+
+.ratioBarFill-warning {
+  background: #d97706;
+}
+
+.groupCell {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.salesProjectHeader .itemTitle {
-  margin-bottom: 0;
-}
-
-.salesProjectGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 18px;
-  margin-top: 10px;
-}
-
-.collectionSchedule {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid #e5e7eb;
-}
-
-.collectionRow {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1.2fr;
-  gap: 12px;
   align-items: center;
-  padding: 9px 10px;
-  border-radius: 9px;
-  font-size: 13px;
-}
-
-.collectionRow > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.collectionRow span,
-.collectionRow small {
-  color: #6b7280;
-}
-
-.collectionRowHighlight {
-  background: #fff4ce;
-  box-shadow: inset 3px 0 #f59e0b;
-}
-
-.collectionAmount {
-  font-weight: 700;
-}
-
-.salesRankingRow {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  gap: 12px;
-  align-items: center;
-}
-
-.salesRank {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: #eeedff;
-  color: #464775;
-  font-weight: 700;
-}
-
-.salesOwnerMetrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
-.salesCallout {
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: #fff4ce;
-  color: #6b4f00;
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid #d8dee8;
+  border-radius: 999px;
+  background: #fff;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.statusBadge-primary {
+  color: #0f766e;
+  border-color: rgba(15, 118, 110, 0.24);
+}
+
+.statusBadge-warning {
+  color: #d97706;
+  border-color: rgba(217, 119, 6, 0.24);
+}
+
+.statusBadge-danger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.22);
+}
+
+.statusBadge-success {
+  color: #16a34a;
+  border-color: rgba(22, 163, 74, 0.22);
+}
+
+.projectFieldAnswer {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.projectFieldAnswerItem {
+  padding: 12px 14px;
+  border: 1px solid #d8dee8;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.projectFieldAnswerLabel {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.projectFieldAnswerValue {
+  margin-top: 6px;
+  color: #111827;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.projectDetailCard {
+  background: #fff;
+  border: 1px solid #d8dee8;
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  padding: 16px;
+}
+
+.projectDetailHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.projectDetailTitle {
+  color: #111827;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.35;
+}
+
+.projectDetailMeta {
+  margin-top: 6px;
+  color: #64748b;
   font-size: 13px;
 }
 
-.detailRowHighlight {
-  border-radius: 10px;
-  background: #fff7d6;
-  padding: 6px 8px;
-  margin: -2px -6px;
+.projectDetailBadges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
-.detailValueHighlight {
+.projectSummaryRow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+  margin-bottom: 16px;
+}
+
+.projectListCards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.projectListCard {
+  background: #fff;
+  border: 1px solid #d8dee8;
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  padding: 14px;
+}
+
+.projectListCardHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.projectListCardTitle {
+  color: #111827;
+  font-size: 15px;
   font-weight: 700;
-  color: #8a5a00;
 }
 
-.salesRecommendation {
-  border-left: 4px solid #8b8cc7;
+.projectListCardMeta {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 12px;
 }
 
-.salesPriority-high {
-  border-left-color: #d13438;
+.projectListCardGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin-top: 12px;
+  color: #111827;
+  font-size: 13px;
 }
 
-.salesPriority-medium {
-  border-left-color: #f59e0b;
+.timelineList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
-@media (max-width: 680px) {
-  .salesMetrics,
-  .salesMetricsCompact,
-  .salesProjectGrid,
-  .salesOwnerMetrics {
+.timelineItem {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.timelineTitle {
+  color: #111827;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.timelineMeta {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.recommendationText {
+  margin-top: 8px;
+  color: #111827;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+@media (max-width: 900px) {
+  .salesMetricsGrid-4,
+  .projectSummaryRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .salesMetricsGrid-2,
+  .salesMetricsGrid-4,
+  .projectSummaryRow,
+  .projectListCardGrid,
+  .timelineItem {
     grid-template-columns: 1fr;
   }
 
-  .collectionRow {
-    grid-template-columns: 1fr;
+  .projectDetailHeader,
+  .projectListCardHeader {
+    flex-direction: column;
+  }
+
+  .projectDetailBadges {
+    justify-content: flex-start;
   }
 }

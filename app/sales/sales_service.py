@@ -334,6 +334,9 @@ class SalesService:
                 "business_amount": 0.0,
                 "uncollected_amount": 0.0,
                 "expected_collection_amount": 0.0,
+                "collection_status_counts": Counter(),
+                "contract_status_counts": Counter(),
+                "overdue_count": 0,
             }
         )
         for project in projects:
@@ -350,6 +353,17 @@ class SalesService:
                 schedule["amount"]
                 for schedule in project.get("matched_installments", [])
             )
+            values["collection_status_counts"][
+                project.get("collection_status") or "미정"
+            ] += 1
+            values["contract_status_counts"][
+                project.get("contract_status") or "미정"
+            ] += 1
+            values["overdue_count"] += sum(
+                1
+                for schedule in project.get("collection_schedules", [])
+                if schedule.get("status") == "연체"
+            )
 
         if group_by == "date":
             sort_key = lambda item: (item[0] == "미정", item[0])
@@ -360,6 +374,18 @@ class SalesService:
             {
                 "group": bucket,
                 **values,
+                "collection_status_counts": dict(values["collection_status_counts"]),
+                "contract_status_counts": dict(values["contract_status_counts"]),
+                "top_collection_status": max(
+                    values["collection_status_counts"].items(),
+                    key=lambda item: item[1],
+                    default=("미정", 0),
+                )[0],
+                "top_collection_status_count": max(
+                    values["collection_status_counts"].items(),
+                    key=lambda item: item[1],
+                    default=("미정", 0),
+                )[1],
             }
             for bucket, values in sorted(grouped.items(), key=sort_key, reverse=group_by != "date")
         ]
@@ -392,7 +418,9 @@ class SalesService:
 
         metric_summary = None
 
-        if aggregation == "sum" and metric == "collection_amount":
+        if metric == "collection_amount":
+            aggregation = aggregation or "sum"
+
             collection_result = self.get_collection_due_projects(
                 hostname=hostname,
                 site_path=site_path,
@@ -451,9 +479,20 @@ class SalesService:
 
         stage_counts = Counter(project.get("sales_stage") or "미정" for project in projects)
         stage_amounts = defaultdict(float)
+        contract_status_amounts = defaultdict(float)
+        collection_status_amounts = defaultdict(float)
+        inspection_status_amounts = defaultdict(float)
+        total_overdue_amount = 0.0
         for project in projects:
-            stage_amounts[project.get("sales_stage") or "미정"] += self._to_number(
-                project.get("business_amount")
+            business_amount = self._to_number(project.get("business_amount"))
+            stage_amounts[project.get("sales_stage") or "미정"] += business_amount
+            contract_status_amounts[project.get("contract_status") or "미정"] += business_amount
+            collection_status_amounts[project.get("collection_status") or "미정"] += business_amount
+            inspection_status_amounts[project.get("inspection_status") or "미정"] += business_amount
+            total_overdue_amount += sum(
+                schedule["amount"]
+                for schedule in project.get("collection_schedules", [])
+                if schedule.get("status") == "연체"
             )
         return {
             "total_projects": len(projects),
@@ -463,17 +502,24 @@ class SalesService:
             "total_uncollected_amount": sum(
                 p["uncollected_amount"] for p in projects
             ),
+            "total_expected_collection_amount": sum(
+                p["uncollected_amount"] for p in projects
+            ),
+            "total_overdue_amount": total_overdue_amount,
             "stage_counts": dict(stage_counts),
             "stage_amounts": dict(stage_amounts),
             "contract_status_counts": dict(
                 Counter(p.get("contract_status") or "미정" for p in projects)
             ),
+            "contract_status_amounts": dict(contract_status_amounts),
             "collection_status_counts": dict(
                 Counter(p.get("collection_status") or "미정" for p in projects)
             ),
+            "collection_status_amounts": dict(collection_status_amounts),
             "inspection_status_counts": dict(
                 Counter(p.get("inspection_status") or "미정" for p in projects)
             ),
+            "inspection_status_amounts": dict(inspection_status_amounts),
             "filters": filters,
             "metric_summary": metric_summary,
         }

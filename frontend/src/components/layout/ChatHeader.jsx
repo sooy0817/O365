@@ -1,14 +1,14 @@
 const LABELS = {
-  subtitle:
-    "\uC601\uC5C5 \uB370\uC774\uD130, \uBAA9\uB85D, \uC77C\uC815, To Do\uB97C \uC790\uC5F0\uC5B4\uB85C \uC870\uD68C\uD558\uACE0 \uC815\uB9AC\uD569\uB2C8\uB2E4.",
-  connected: "\uC778\uC99D\uB428",
-  disconnected: "\uB85C\uADF8\uC778 \uD544\uC694",
+  subtitle: "영업 데이터와 Microsoft 365 업무를 대화처럼 빠르게 정리합니다.",
+  connected: "연결됨",
+  disconnected: "로그인 필요",
 };
 
 export default function ChatHeader({ linkCode }) {
   return (
     <header className="chatHeader">
       <div>
+        <div className="chatHeaderEyebrow">AI Assistant Workspace</div>
         <h2>O365 Assistant</h2>
         <p>{LABELS.subtitle}</p>
       </div>

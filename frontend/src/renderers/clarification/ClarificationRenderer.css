@@ -8,11 +8,11 @@
   flex-direction: column;
   gap: 4px;
   width: 100%;
-  padding: 13px 14px;
-  border: 1px solid #d8e0ea;
-  border-radius: 16px;
-  background: #fbfdff;
-  color: #242424;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-soft);
+  color: var(--color-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -24,9 +24,9 @@
 }
 
 .clarificationOption:hover {
-  border-color: #14b8a6;
-  background: #f3fbfa;
-  box-shadow: 0 8px 18px rgba(148, 163, 184, 0.12);
+  border-color: rgba(15, 118, 110, 0.22);
+  background: var(--color-primary-soft);
+  box-shadow: var(--shadow-card);
   transform: translateY(-1px);
 }
 
@@ -37,11 +37,7 @@
 
 .clarificationOption small,
 .clarificationHint {
-  color: #6b7280;
+  color: var(--color-text-muted);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.clarificationHint {
-  padding: 2px 2px 0;
 }
