@@ -327,7 +327,7 @@ function ProjectDetailCard({ project }) {
   const highlights = new Set(project.highlight_fields ?? []);
 
   return (
-    <div className="projectDetailCard">
+    <div className={`projectDetailCard${highlights.size > 0 ? " projectDetailCard-highlighted" : ""}`}>
       <div className="projectDetailHeader">
         <div>
           <div className="projectDetailTitle">{project.project_name || "사업명 미정"}</div>
@@ -613,7 +613,8 @@ function buildCollectionRows(projects = []) {
 
 function CollectionSummaryTable({ payload }) {
   const data = payload?.data ?? {};
-  const rows = buildCollectionRows(data.projects ?? []);
+  const projects = data.projects ?? [];
+  const rows = buildCollectionRows(projects);
   const overdueRows = rows.filter((row) => ["연체", "미수"].some((item) => row.status?.includes(item)));
 
   return (
@@ -659,18 +660,33 @@ function CollectionSummaryTable({ payload }) {
                   </td>
                 </tr>
               ) : (
-                rows.map((row) => (
-                  <tr key={row.key}>
-                    <td>{row.project_name || "-"}</td>
-                    <td>{row.customer_name || "-"}</td>
-                    <td>{formatDate(row.due_date)}</td>
-                    <td className="numericCell">{formatMoney(row.amount)}</td>
-                    <td>
-                      <StatusBadge label={row.status} />
-                    </td>
-                    <td>{row.owner_name || "-"}</td>
-                  </tr>
-                ))
+                rows.map((row, index) => {
+                  const project = projects[Math.floor(index / ((projects[index]?.matched_installments ?? []).length || 1))];
+                  const highlights = new Set(project?.highlight_fields ?? []);
+                  
+                  return (
+                    <tr key={row.key}>
+                      <td className={highlights.has("project_name") ? "highlighted" : ""}>
+                        {row.project_name || "-"}
+                      </td>
+                      <td className={highlights.has("customer_name") ? "highlighted" : ""}>
+                        {row.customer_name || "-"}
+                      </td>
+                      <td className={highlights.has("collection_schedules") ? "highlighted" : ""}>
+                        {formatDate(row.due_date)}
+                      </td>
+                      <td className={`numericCell${highlights.has("collection_schedules") ? " highlighted" : ""}`}>
+                        {formatMoney(row.amount)}
+                      </td>
+                      <td>
+                        <StatusBadge label={row.status} />
+                      </td>
+                      <td className={highlights.has("owner_name") ? "highlighted" : ""}>
+                        {row.owner_name || "-"}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -719,25 +735,40 @@ function DeadlineTimeline({ payload }) {
           {items.length === 0 ? (
             <div className="empty">조회된 일정이 없습니다.</div>
           ) : (
-            items.map((item) => (
-              <div className="timelineItem" key={`${item.project_id}-${item.dateValue}`}>
-                <div className="timelineBadgeColumn">
-                  <StatusBadge
-                    label={item.dday >= 0 ? `D-${item.dday}` : `D+${Math.abs(item.dday)}`}
-                    tone={item.dday <= 3 ? "danger" : item.dday <= 7 ? "warning" : "neutral"}
-                  />
-                </div>
-                <div className="timelineContent">
-                  <div className="timelineTitle">{item.project_name || "사업명 미정"}</div>
-                  <div className="timelineMeta">
-                    {item.deadlineType} · {formatDate(item.dateValue)} · {item.owner_name || "담당자 미정"}
+            items.map((item) => {
+              const highlights = new Set(item.highlight_fields ?? []);
+              
+              return (
+                <div 
+                  className={`timelineItem${highlights.size > 0 ? " timelineItem-highlighted" : ""}`} 
+                  key={`${item.project_id}-${item.dateValue}`}
+                >
+                  <div className="timelineBadgeColumn">
+                    <StatusBadge
+                      label={item.dday >= 0 ? `D-${item.dday}` : `D+${Math.abs(item.dday)}`}
+                      tone={item.dday <= 3 ? "danger" : item.dday <= 7 ? "warning" : "neutral"}
+                    />
+                  </div>
+                  <div className="timelineContent">
+                    <div className={`timelineTitle${highlights.has("project_name") ? " highlighted" : ""}`}>
+                      {item.project_name || "사업명 미정"}
+                    </div>
+                    <div className="timelineMeta">
+                      <span className={highlights.has(dateField) ? "highlighted" : ""}>
+                        {item.deadlineType} · {formatDate(item.dateValue)}
+                      </span>
+                      {" · "}
+                      <span className={highlights.has("owner_name") ? "highlighted" : ""}>
+                        {item.owner_name || "담당자 미정"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="timelineStatus">
+                    <StatusBadge label={item.contract_status || item.sales_stage || "확인 필요"} />
                   </div>
                 </div>
-                <div className="timelineStatus">
-                  <StatusBadge label={item.contract_status || item.sales_stage || "확인 필요"} />
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </SectionCard>

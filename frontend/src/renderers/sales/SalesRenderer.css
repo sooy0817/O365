@@ -218,6 +218,13 @@
   border-radius: 14px;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
   padding: 16px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.projectDetailCard-highlighted {
+  border-color: rgba(15, 118, 110, 0.3);
+  box-shadow: 0 4px 14px rgba(15, 118, 110, 0.12);
+  background: linear-gradient(135deg, rgba(236, 253, 245, 0.5) 0%, rgba(255, 255, 255, 1) 100%);
 }
 
 .projectDetailHeader {
@@ -336,6 +343,13 @@
   border: 1px solid #e2e8f0;
   border-radius: 12px;
   background: #fff;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.timelineItem-highlighted {
+  border-color: rgba(15, 118, 110, 0.3);
+  box-shadow: 0 2px 8px rgba(15, 118, 110, 0.12);
+  background: linear-gradient(135deg, rgba(236, 253, 245, 0.5) 0%, rgba(255, 255, 255, 1) 100%);
 }
 
 .timelineTitle {
