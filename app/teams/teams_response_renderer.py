@@ -363,18 +363,26 @@ def _render_sales_pipeline(payload: dict[str, Any]) -> str:
 
 def _append_sales_project(lines: list[str], project: dict[str, Any], index: int | None = None) -> None:
     prefix = f"{index}. " if index is not None else ""
+    highlight_fields = set(project.get("highlight_fields") or [])
+    
+    def _field_line(label: str, value: Any, field_key: str = "", is_money: bool = False) -> str:
+        formatted = _money(value) if is_money else _value(value)
+        if field_key and field_key in highlight_fields:
+            return f"   - **{label}: {formatted}**"
+        return f"   - {label}: {formatted}"
+    
     lines.extend(
         [
             "",
             f"{prefix}**{_value(project.get('project_name'), '사업명 미정')}**",
-            f"   - 고객사: {_value(project.get('customer_name'), '미정')}",
-            f"   - 담당자: {_value(project.get('owner_name'), '미정')}",
-            f"   - 단계/계약: {_value(project.get('sales_stage'))} / {_value(project.get('contract_status'))}",
-            f"   - 계약 예정: {_value(project.get('contract_due_date'))}",
-            f"   - 입찰 마감: {_value(project.get('bid_due_date'))}",
-            f"   - 제안서 제출: {_value(project.get('proposal_due_date'))}",
-            f"   - 프로젝트 종료: {_value(project.get('project_end_date'))}",
-            f"   - 사업금액: {_money(project.get('business_amount'))}",
+            _field_line("고객사", project.get('customer_name', '미정'), "customer_name"),
+            _field_line("담당자", project.get('owner_name', '미정'), "owner_name"),
+            _field_line("단계/계약", f"{_value(project.get('sales_stage'))} / {_value(project.get('contract_status'))}", "sales_stage"),
+            _field_line("계약 예정", project.get('contract_due_date'), "contract_due_date"),
+            _field_line("입찰 마감", project.get('bid_due_date'), "bid_due_date"),
+            _field_line("제안서 제출", project.get('proposal_due_date'), "proposal_due_date"),
+            _field_line("프로젝트 종료", project.get('project_end_date'), "project_end_date"),
+            _field_line("사업금액", project.get('business_amount'), "business_amount", is_money=True),
             f"   - 사업 ID: {_value(project.get('project_id'))}",
         ]
     )
@@ -394,14 +402,26 @@ def _append_sales_project(lines: list[str], project: dict[str, Any], index: int 
         value = project.get(key)
         if value in (None, ""):
             continue
-        lines.append(f"   - {label}: {_money(value) if is_money else value}")
+        formatted = _money(value) if is_money else value
+        if key in highlight_fields:
+            lines.append(f"   - **{label}: {formatted}**")
+        else:
+            lines.append(f"   - {label}: {formatted}")
     if project.get("memo"):
         lines.append(f"   - 메모: {project['memo']}")
     for schedule in project.get("matched_installments") or []:
-        lines.append(
-            f"   - **{schedule.get('label')}**: {_money(schedule.get('amount'))} · "
-            f"예정 {_value(schedule.get('due_date'))} · {_value(schedule.get('status'))}"
-        )
+        label = schedule.get('label')
+        amount = _money(schedule.get('amount'))
+        due_date = _value(schedule.get('due_date'))
+        status = _value(schedule.get('status'))
+        schedule_type = schedule.get('type', '')
+        
+        if schedule_type and f"{schedule_type}_due_date" in highlight_fields:
+            lines.append(f"   - **{label}**: {amount} · 예정 {due_date} · {status}")
+        elif "collection_schedules" in highlight_fields:
+            lines.append(f"   - **{label}**: {amount} · 예정 {due_date} · {status}")
+        else:
+            lines.append(f"   - **{label}**: {amount} · 예정 {due_date} · {status}")
 
 
 def _render_sales_collection_list(payload: dict[str, Any]) -> str:

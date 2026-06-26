@@ -1,3 +1,4 @@
+import { useState } from "react";
 import DetailGrid from "../../components/common/DetailGrid";
 import Field from "../../components/common/Field";
 import ResultCard from "../../components/common/ResultCard";
@@ -87,19 +88,45 @@ function getStatusTone(label = "") {
 function getProjectStatusBadges(project) {
   const badges = [];
 
+  // 사업 단계
+  if (project.sales_stage) {
+    badges.push({
+      label: `단계 · ${project.sales_stage}`,
+      tone: "primary",
+    });
+  }
+
+  // 계약 상태
+  if (project.contract_status) {
+    badges.push({
+      label: `계약 · ${project.contract_status}`,
+      tone: getStatusTone(project.contract_status),
+    });
+  }
+
+  // 수금 상태
   if (project.collection_status) {
     badges.push({
-      label: project.collection_status,
+      label: `수금 · ${project.collection_status}`,
       tone: getStatusTone(project.collection_status),
+    });
+  }
+
+  // 검수 상태
+  if (project.inspection_status) {
+    badges.push({
+      label: `검수 · ${project.inspection_status}`,
+      tone: getStatusTone(project.inspection_status),
     });
   }
 
   return badges;
 }
 
-function MetricCard({ label, value, helper, align = "left" }) {
+function MetricCard({ label, value, helper, align = "left", icon }) {
   return (
     <div className={`metricCard metricCard-${align}`}>
+      {icon && <div className="metricCardIcon">{icon}</div>}
       <div className="metricCardLabel">{label}</div>
       <div className="metricCardValue">{value}</div>
       {helper && <div className="metricCardHelper">{helper}</div>}
@@ -366,11 +393,30 @@ function buildStatusRows(counts = {}, amounts = {}, totalCount = 0, totalAmount 
   }));
 }
 
-function SummaryStatusTable({ title, rows, totalCount, totalAmount, tone = "primary" }) {
+function SummaryStatusTable({ title, rows, totalCount, totalAmount, tone = "primary", collapsible = false }) {
+  const [expanded, setExpanded] = useState(false);
+  
   if (rows.length === 0) return null;
 
+  // 금액 기준으로 정렬
+  const sortedRows = [...rows].sort((a, b) => b.amount - a.amount);
+  const displayRows = collapsible && !expanded ? sortedRows.slice(0, 5) : sortedRows;
+  const hiddenCount = collapsible ? sortedRows.length - 5 : 0;
+
   return (
-    <SectionCard title={title}>
+    <SectionCard 
+      title={title}
+      action={
+        collapsible && hiddenCount > 0 ? (
+          <button 
+            className="sectionAction"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? '접기' : `+${hiddenCount}개 더보기`}
+          </button>
+        ) : null
+      }
+    >
       <div className="dataTableWrap">
         <table className="dataTable">
           <thead>
@@ -379,18 +425,19 @@ function SummaryStatusTable({ title, rows, totalCount, totalAmount, tone = "prim
               <th className="numericCell">건수</th>
               <th className="numericCell">금액</th>
               <th>비율</th>
-              <th>시각화</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
+            {displayRows.map((row) => (
               <tr key={row.label}>
                 <td>{row.label}</td>
                 <td className="numericCell">{formatNumber(row.count)}</td>
                 <td className="numericCell">{row.amount > 0 ? formatMoney(row.amount) : "-"}</td>
-                <td>{row.ratio}</td>
                 <td>
-                  <RatioBar value={row.amount || row.count} total={row.amount > 0 ? totalAmount : totalCount} tone={tone} />
+                  <div className="ratioCell">
+                    <span className="ratioCellText">{row.ratio}</span>
+                    <RatioBar value={row.amount || row.count} total={row.amount > 0 ? totalAmount : totalCount} tone={tone} />
+                  </div>
                 </td>
               </tr>
             ))}
@@ -399,7 +446,6 @@ function SummaryStatusTable({ title, rows, totalCount, totalAmount, tone = "prim
               <td className="numericCell">{formatNumber(totalCount)}</td>
               <td className="numericCell">{formatMoney(totalAmount)}</td>
               <td>100%</td>
-              <td />
             </tr>
           </tbody>
         </table>
@@ -471,6 +517,7 @@ function SalesSummaryDashboard({ payload }) {
         rows={stageRows}
         totalCount={totalCount}
         totalAmount={totalAmount}
+        collapsible={true}
       />
     </ResultCard>
   );
@@ -757,6 +804,7 @@ function ProjectListCards({ payload }) {
           <div className="empty">조건에 맞는 사업이 없습니다.</div>
         ) : (
           projects.map((project, index) => {
+            const highlights = new Set(project.highlight_fields ?? []);
             const projectStatusBadges = getProjectStatusBadges(project);
             const matchedInstallmentBadges = getMatchedInstallmentBadges(project);
 
@@ -795,7 +843,10 @@ function ProjectListCards({ payload }) {
                   : [];
 
             return (
-              <div className="projectListCard" key={project.project_id ?? index}>
+              <div 
+                className={`projectListCard${highlights.size > 0 ? " projectListCard-highlighted" : ""}`} 
+                key={project.project_id ?? index}
+              >
                 {badges.length > 0 && (
                   <div className="projectListCardBadgeRow">
                     {badges.map((badge) => (
@@ -809,11 +860,13 @@ function ProjectListCards({ payload }) {
                 )}
                 <div className="projectListCardHeader">
                   <div>
-                    <div className="projectListCardTitle">
+                    <div className={`projectListCardTitle${highlights.has("project_name") ? " highlighted" : ""}`}>
                       {project.project_name || "사업명 미정"}
                     </div>
                     <div className="projectListCardMeta">
-                      {project.customer_name || "고객사 미정"}
+                      <span className={highlights.has("customer_name") ? "highlighted" : ""}>
+                        {project.customer_name || "고객사 미정"}
+                      </span>
                       {project.project_id ? ` · ${project.project_id}` : ""}
                     </div>
                   </div>
@@ -824,8 +877,12 @@ function ProjectListCards({ payload }) {
                 </div>
 
                 <div className="projectListCardGrid">
-                  <div>담당자 {project.owner_name || "-"}</div>
-                  <div>사업금액 {formatMoney(project.business_amount)}</div>
+                  <div className={highlights.has("owner_name") ? "highlighted" : ""}>
+                    담당자 {project.owner_name || "-"}
+                  </div>
+                  <div className={highlights.has("business_amount") ? "highlighted" : ""}>
+                    사업금액 {formatMoney(project.business_amount)}
+                  </div>
 
                   {installment ? (
                     <InstallmentInsightFields
@@ -834,15 +891,22 @@ function ProjectListCards({ payload }) {
                     />
                   ) : visibleCollectionSchedules.length > 0 ? (
                     visibleCollectionSchedules.map((item) => (
-                      <div key={`${item.type}-${item.due_date}-${item.status}`}>
+                      <div 
+                        key={`${item.type}-${item.due_date}-${item.status}`}
+                        className={highlights.has("collection_schedules") || highlights.has(`${item.type}_due_date`) ? "highlighted" : ""}
+                      >
                         {(item.label || getInstallmentLabels(item.type)?.name || item.type)} 예정{" "}
                         {formatDate(item.due_date)} · {formatMoney(item.amount)}
                       </div>
                     ))
                   ) : (
                     <>
-                      <div>제안서 제출 {formatDate(project.proposal_due_date)}</div>
-                      <div>계약예정 {formatDate(project.contract_due_date)}</div>
+                      <div className={highlights.has("proposal_due_date") ? "highlighted" : ""}>
+                        제안서 제출 {formatDate(project.proposal_due_date)}
+                      </div>
+                      <div className={highlights.has("contract_due_date") ? "highlighted" : ""}>
+                        계약예정 {formatDate(project.contract_due_date)}
+                      </div>
                     </>
                   )}
                 </div>

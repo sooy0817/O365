@@ -135,8 +135,9 @@ a {
 }
 
 .authPill.connected {
-  background: var(--color-surface-muted);
-  color: var(--color-text-muted);
+  background: #ecfdf5;
+  color: #0f766e;
+  border: 1px solid rgba(15, 118, 110, 0.24);
 }
 
 .authActions {
@@ -193,9 +194,9 @@ a {
 
 .sidebarGroup {
   overflow: hidden;
-  border: 1px solid transparent;
+  border: 1px solid var(--color-border-soft);
   border-radius: var(--radius-md);
-  background: transparent;
+  background: var(--color-surface);
 }
 
 .sidebarGroupSummary {
@@ -218,8 +219,8 @@ a {
 }
 
 .sidebarGroup[open] {
-  border-color: var(--color-border-soft);
-  box-shadow: inset 2px 0 0 #d1d5db;
+  border-color: var(--color-border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .sidebarGroup[open] .sidebarGroupSummary {

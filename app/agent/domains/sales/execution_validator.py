@@ -8,6 +8,23 @@ from app.agent.domains.sales.execution_plan import (
     SalesToolName,
 )
 
+DEFAULT_PROJECT_DETAIL_FIELDS = [
+    "project_name",
+    "customer_name",
+    "business_amount",
+    "sales_stage",
+    "contract_status",
+    "collection_status",
+    "owner_name",
+    "department",
+    "bid_due_date",
+    "proposal_due_date",
+    "contract_due_date",
+    "contract_date",
+    "advance_due_date",
+    "interim_due_date",
+    "balance_due_date",
+]
 
 QUERY_ALLOWED_KEYS = {
     "keyword",
@@ -179,10 +196,7 @@ class SalesExecutionValidator:
             )
 
         if plan.tool_name == SalesToolName.PROJECT_LOOKUP:
-            return bool(
-                (args.get("project_id") or args.get("project_name"))
-                and args.get("requested_fields")
-            )
+            return bool(args.get("project_id") or args.get("project_name"))
 
         if plan.tool_name in {SalesToolName.SUMMARY, SalesToolName.GROUP_SUMMARY}:
             return True
@@ -267,14 +281,10 @@ class SalesExecutionValidator:
             )
 
         if not requested_fields:
-            return self._needs_clarification(
-                plan,
-                missing_information=["requested_fields"],
-                question="그 사업의 어떤 정보를 조회할까요? 예: 사업금액, 담당자, 계약상태",
-                reason="특정 사업 필드 조회에는 requested_fields가 필요합니다.",
-                arguments=arguments,
-            )
+            requested_fields = DEFAULT_PROJECT_DETAIL_FIELDS
 
+        arguments["requested_fields"] = requested_fields
+        
         if "candidate_limit" not in arguments:
             arguments["candidate_limit"] = 5
 
