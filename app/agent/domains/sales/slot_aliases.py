@@ -68,6 +68,12 @@ DATE_BASIS_ALIASES: tuple[FieldAlias, ...] = (
     ),
 )
 
+DATE_FIELD_BASIS_VALUES = frozenset(item.field for item in DATE_BASIS_ALIASES)
+
+DATE_FIELD_BASIS_VALUES = {
+    item.field
+    for item in DATE_BASIS_ALIASES
+}
 
 REQUESTED_FIELD_ALIASES: tuple[FieldAlias, ...] = (
     FieldAlias(

@@ -52,6 +52,13 @@ GROUP_BY_LABELS = {
 }
 
 
+INSTALLMENT_LABELS = {
+    "advance": "선금",
+    "interim": "중도금",
+    "balance": "잔금",
+}
+
+
 def _get_sales_source_config() -> dict[str, str]:
     return {
         "hostname": os.getenv("SALES_HOSTNAME", "iam1004.sharepoint.com"),
@@ -112,6 +119,17 @@ def _compact_projects(result: dict, highlight_fields: list[str] | None = None) -
         for project in result.get("projects", [])
     ]
     return result
+
+
+def _query_result_copy(
+    result: dict,
+    highlight_fields: list[str] | None = None,
+    query_context: dict | None = None,
+) -> dict:
+    payload = _compact_projects(result, highlight_fields)
+    if query_context:
+        payload["query_context"] = query_context
+    return payload
 
 
 def _scope_label(
@@ -632,15 +650,35 @@ def create_sales_tools(access_token: str):
         ]
         if keyword not in (None, ""):
             highlights.append("project_name")
+
+        title = "영업 사업 조회"
+        message = (
+            f"'{keyword}' 검색어와 선택한 조건을 함께 반영한 사업 목록입니다."
+            if keyword not in (None, "")
+            else "선택한 조건을 반영한 사업 목록입니다."
+        )
+        query_context = None
+        if installment_type and uncollected_only:
+            installment_label = INSTALLMENT_LABELS.get(installment_type, installment_type)
+            title = f"{installment_label} 미수 사업"
+            message = f"{installment_label} 예정일과 수금일 기준으로 아직 수금되지 않은 사업 목록입니다."
+            highlights.extend(
+                [
+                    f"{installment_type}_due_date",
+                    f"{installment_type}_collected_date",
+                    f"{installment_type}_amount",
+                ]
+            )
+            query_context = {
+                "installment_type": installment_type,
+                "uncollected_only": True,
+            }
+
         return build_tool_response(
             type_="sales_project_list",
-            title="영업 사업 조회",
-            message=(
-                f"'{keyword}' 검색어와 선택한 조건을 함께 반영한 사업 목록입니다."
-                if keyword not in (None, "")
-                else "선택한 조건을 반영한 사업 목록입니다."
-            ),
-            data=_compact_projects(result, highlights),
+            title=title,
+            message=message,
+            data=_query_result_copy(result, highlights, query_context),
         )
 
     @tool

@@ -31,6 +31,28 @@ function formatDate(value) {
   return value ? String(value).slice(0, 10) : "-";
 }
 
+function parseDateOnly(value) {
+  if (!value) return null;
+  const text = String(value).slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return null;
+  const [, year, month, day] = match;
+  return new Date(Number(year), Number(month) - 1, Number(day));
+}
+
+function startOfToday() {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return today;
+}
+
+function dayDiffFromToday(value) {
+  const target = parseDateOnly(value);
+  if (!target) return null;
+  const diffMs = target.getTime() - startOfToday().getTime();
+  return Math.round(diffMs / (1000 * 60 * 60 * 24));
+}
+
 function formatPercent(value, total) {
   const number = Number(value);
   const base = Number(total);
@@ -60,6 +82,19 @@ function getStatusTone(label = "") {
     return "success";
   }
   return "neutral";
+}
+
+function getProjectStatusBadges(project) {
+  const badges = [];
+
+  if (project.collection_status) {
+    badges.push({
+      label: project.collection_status,
+      tone: getStatusTone(project.collection_status),
+    });
+  }
+
+  return badges;
 }
 
 function MetricCard({ label, value, helper, align = "left" }) {
@@ -99,6 +134,97 @@ function StatusBadge({ label, tone }) {
   if (!label) return null;
   const resolvedTone = tone || getStatusTone(label);
   return <span className={`statusBadge statusBadge-${resolvedTone}`}>{label}</span>;
+}
+
+function getInstallmentLabels(type) {
+  switch (type) {
+    case "advance":
+      return {
+        name: "선금",
+        dueField: "advance_due_date",
+        collectedField: "advance_collected_date",
+        amountField: "advance_amount",
+      };
+    case "interim":
+      return {
+        name: "중도금",
+        dueField: "interim_due_date",
+        collectedField: "interim_collected_date",
+        amountField: "interim_amount",
+      };
+    case "balance":
+      return {
+        name: "잔금",
+        dueField: "balance_due_date",
+        collectedField: "balance_collected_date",
+        amountField: "balance_amount",
+      };
+    default:
+      return null;
+  }
+}
+
+function getUncollectedInstallmentContext(payload) {
+  const data = payload?.data ?? {};
+  const queryContext = data.query_context ?? {};
+  const filters = data.filters ?? {};
+  const installmentType = queryContext.installment_type ?? filters.installment_type;
+  const uncollectedOnly =
+    queryContext.uncollected_only ?? filters.uncollected_only ?? false;
+  if (!installmentType || !uncollectedOnly) return null;
+  return getInstallmentLabels(installmentType);
+}
+
+function getUncollectedInstallmentStatus(project, installment) {
+  const dueDate = project?.[installment.dueField];
+  const collectedDate = project?.[installment.collectedField];
+  if (collectedDate) {
+    return {
+      badge: `${installment.name} 수금 완료`,
+      tone: "success",
+      helper: "수금일이 입력되어 있습니다.",
+    };
+  }
+
+  const diff = dayDiffFromToday(dueDate);
+  if (diff == null) {
+    return {
+      badge: `${installment.name} 미수`,
+      tone: "warning",
+      helper: "예정일 없음",
+    };
+  }
+  if (diff < 0) {
+    return {
+      badge: `${installment.name} 미수 · D+${Math.abs(diff)}`,
+      tone: "danger",
+      helper: `예정일 ${Math.abs(diff)}일 경과`,
+    };
+  }
+  if (diff === 0) {
+    return {
+      badge: `${installment.name} 미수 · D-Day`,
+      tone: "warning",
+      helper: "오늘 예정, 수금일 없음",
+    };
+  }
+  return {
+    badge: `${installment.name} 미수 예정 · D-${diff}`,
+    tone: "warning",
+    helper: `예정일까지 ${diff}일 남음, 수금일 없음`,
+  };
+}
+
+function InstallmentInsightFields({ project, installment }) {
+  const status = getUncollectedInstallmentStatus(project, installment);
+  return (
+    <>
+      <div>{installment.name} 예정일 {formatDate(project?.[installment.dueField])}</div>
+      <div>{installment.name} 수금일 {formatDate(project?.[installment.collectedField])}</div>
+      <div>{installment.name} 금액 {formatMoney(project?.[installment.amountField])}</div>
+      <div>{installment.name} 상태 {status.helper}</div>
+    </>
+  );
 }
 
 function ProjectFieldAnswer({ answer, answers }) {
@@ -577,8 +703,47 @@ function isDeadlinePayload(payload) {
   return Boolean(dateField && DATE_FIELD_LABELS[dateField]);
 }
 
+function getMatchedInstallmentBadges(project) {
+  const schedules = project?.matched_installments ?? [];
+
+  return schedules.map((item) => {
+    const label = item.label || getInstallmentLabels(item.type)?.name || item.type;
+    const status = item.status || "확인 필요";
+    const diff = dayDiffFromToday(item.due_date);
+
+    if (status.includes("연체") || diff < 0) {
+      return {
+        label: `${label} 미수 · D+${Math.abs(diff ?? 0)}`,
+        tone: "danger",
+      };
+    }
+
+    if (status.includes("미수")) {
+      return {
+        label: `${label} 미수`,
+        tone: "warning",
+      };
+    }
+
+    if (status.includes("완료")) {
+      return {
+        label: `${label} 완료`,
+        tone: "success",
+      };
+    }
+
+    return {
+      label: `${label} ${status}`,
+      tone: getStatusTone(status),
+    };
+  });
+}
+
+
+
 function ProjectListCards({ payload }) {
   const projects = payload?.data?.projects ?? [];
+  const installment = getUncollectedInstallmentContext(payload);
 
   return (
     <ResultCard
@@ -591,26 +756,99 @@ function ProjectListCards({ payload }) {
         {projects.length === 0 ? (
           <div className="empty">조건에 맞는 사업이 없습니다.</div>
         ) : (
-          projects.map((project, index) => (
-            <div className="projectListCard" key={project.project_id ?? index}>
-              <div className="projectListCardHeader">
-                <div>
-                  <div className="projectListCardTitle">{project.project_name || "사업명 미정"}</div>
-                  <div className="projectListCardMeta">
-                    {project.customer_name || "고객사 미정"}
-                    {project.project_id ? ` · ${project.project_id}` : ""}
+          projects.map((project, index) => {
+            const projectStatusBadges = getProjectStatusBadges(project);
+            const matchedInstallmentBadges = getMatchedInstallmentBadges(project);
+
+            const installmentStatus = installment
+              ? getUncollectedInstallmentStatus(project, installment)
+              : null;
+
+            const badges = installmentStatus
+              ? [
+                  {
+                    label: installmentStatus.badge,
+                    tone: installmentStatus.tone,
+                  },
+                  ...projectStatusBadges,
+                ]
+              : [
+                  ...projectStatusBadges,
+                  ...matchedInstallmentBadges,
+                ];
+
+            const riskCollectionSchedules = (project.collection_schedules ?? []).filter(
+              (item) =>
+                item.status?.includes("연체") ||
+                item.status?.includes("미수") ||
+                item.status?.includes("예정") ||
+                project.collection_status === "연체" ||
+                project.collection_status === "미수" ||
+                project.collection_status === "부분수금",
+            );
+
+            const visibleCollectionSchedules =
+              project.matched_installments?.length
+                ? project.matched_installments
+                : riskCollectionSchedules.length
+                  ? riskCollectionSchedules
+                  : [];
+
+            return (
+              <div className="projectListCard" key={project.project_id ?? index}>
+                {badges.length > 0 && (
+                  <div className="projectListCardBadgeRow">
+                    {badges.map((badge) => (
+                      <StatusBadge
+                        key={badge.label}
+                        label={badge.label}
+                        tone={badge.tone}
+                      />
+                    ))}
                   </div>
+                )}
+                <div className="projectListCardHeader">
+                  <div>
+                    <div className="projectListCardTitle">
+                      {project.project_name || "사업명 미정"}
+                    </div>
+                    <div className="projectListCardMeta">
+                      {project.customer_name || "고객사 미정"}
+                      {project.project_id ? ` · ${project.project_id}` : ""}
+                    </div>
+                  </div>
+
+                  <StatusBadge
+                    label={project.contract_status || project.sales_stage || "미정"}
+                  />
                 </div>
-                <StatusBadge label={project.contract_status || project.sales_stage || "미정"} />
+
+                <div className="projectListCardGrid">
+                  <div>담당자 {project.owner_name || "-"}</div>
+                  <div>사업금액 {formatMoney(project.business_amount)}</div>
+
+                  {installment ? (
+                    <InstallmentInsightFields
+                      project={project}
+                      installment={installment}
+                    />
+                  ) : visibleCollectionSchedules.length > 0 ? (
+                    visibleCollectionSchedules.map((item) => (
+                      <div key={`${item.type}-${item.due_date}-${item.status}`}>
+                        {(item.label || getInstallmentLabels(item.type)?.name || item.type)} 예정{" "}
+                        {formatDate(item.due_date)} · {formatMoney(item.amount)}
+                      </div>
+                    ))
+                  ) : (
+                    <>
+                      <div>제안서 제출 {formatDate(project.proposal_due_date)}</div>
+                      <div>계약예정 {formatDate(project.contract_due_date)}</div>
+                    </>
+                  )}
+                </div>
               </div>
-              <div className="projectListCardGrid">
-                <div>담당자 {project.owner_name || "-"}</div>
-                <div>사업금액 {formatMoney(project.business_amount)}</div>
-                <div>제안서 제출 {formatDate(project.proposal_due_date)}</div>
-                <div>계약예정 {formatDate(project.contract_due_date)}</div>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </ResultCard>
@@ -649,7 +887,7 @@ export function SalesProjectListRenderer({ payload }) {
 }
 
 export function SalesCollectionListRenderer({ payload }) {
-  return <CollectionSummaryTable payload={payload} />;
+  return <ProjectListCards payload={payload} />;
 }
 
 export function SalesAmountSummaryRenderer({ payload }) {

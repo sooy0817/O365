@@ -1,4 +1,5 @@
 import json
+import importlib
 import unittest
 from unittest.mock import patch
 
@@ -33,8 +34,9 @@ class FakeSalesService:
 
 class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
     async def test_query_sales_projects_tool_passes_single_top_argument(self):
-        with patch("app.agent.tools.sales_tools.SalesService", FakeSalesService):
-            from app.agent.tools.sales_tools import create_sales_tools
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
 
             tools = create_sales_tools("token")
             query_tool = next(tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects")
@@ -46,8 +48,9 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("top", {k: v for k, v in FakeSalesService.captured_query_kwargs.items() if v == 500 and k == "top"})
 
     async def test_query_sales_projects_tool_passes_installment_filters(self):
-        with patch("app.agent.tools.sales_tools.SalesService", FakeSalesService):
-            from app.agent.tools.sales_tools import create_sales_tools
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
 
             tools = create_sales_tools("token")
             query_tool = next(tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects")
@@ -56,9 +59,31 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeSalesService.captured_query_kwargs["installment_type"], "advance")
         self.assertTrue(FakeSalesService.captured_query_kwargs["uncollected_only"])
 
+    async def test_query_sales_projects_tool_adds_uncollected_query_context(self):
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
+
+            tools = create_sales_tools("token")
+            query_tool = next(
+                tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects"
+            )
+            raw = await query_tool.ainvoke(
+                {"installment_type": "advance", "uncollected_only": True}
+            )
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+
+        payload = parsed["payload"]
+        self.assertEqual(payload["title"], "선금 미수 사업")
+        self.assertEqual(
+            payload["data"]["query_context"],
+            {"installment_type": "advance", "uncollected_only": True},
+        )
+
     async def test_resolve_sales_project_tool_returns_resolution_data(self):
-        with patch("app.agent.tools.sales_tools.SalesService", FakeSalesService):
-            from app.agent.tools.sales_tools import create_sales_tools
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
 
             tools = create_sales_tools("token")
             lookup_tool = next(
@@ -76,8 +101,9 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed["requested_fields"], ["business_amount"])
 
     async def test_expected_revenue_tool_includes_direct_answer(self):
-        with patch("app.agent.tools.sales_tools.SalesService", FakeSalesService):
-            from app.agent.tools.sales_tools import create_sales_tools
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
 
             tools = create_sales_tools("token")
             revenue_tool = next(

@@ -102,92 +102,42 @@ def build_sales_tool_router_prompt(planning_context: dict[str, Any]) -> str:
 실행 환경:
 {context_json}
 
-대화 연속성:
-- 실행 환경의 previous_query_context는 같은 대화에서 직전에 성공한 영업 조회 조건이다.
-- 사용자가 "이번 달만", "입찰 기준으로", "솔루션영업팀만", "금액은 1억 이상"처럼
-  직전 결과를 좁히거나 조건을 추가하면 continue_previous_scope=true로 설정한다.
-- 완전히 새로운 질문, "전체로 다시", "조건 초기화" 요청이면 continue_previous_scope=false로 설정한다.
-직전 결과를 좁히거나 조건을 추가하는 경우라도, 사용자가 직전 결과를 참조한다는 표현이 명확할 때만 continue_previous_scope=true로 설정한다.
+목표:
+- 사용자의 질문을 SalesExecutionPlan으로 변환한다.
+- tool_name, intent, response_mode, arguments만 결정한다.
+- 제목/카드 문구/결과 값은 만들지 않는다.
 
-true는 다음과 같은 참조어가 있을 때만 허용한다:
-- 그중
-- 거기서
-- 방금 결과
-- 위 결과
-- 이전 조건
-- 그 조건 그대로
-- 여기서
-- 이어서
-- 더 좁혀서
-- 방금 목록에서
+기본 tool 선택:
+- 전체/요약/현황/대시보드 -> get_sales_summary
+- 일반 사업 목록/조건 검색 -> query_sales_projects
+- 담당자별/부서별/상태별/날짜별 집계 -> get_sales_group_summary
+- 특정 사업의 필드 조회 -> resolve_sales_project
+- 추천/후속 조치 -> get_sales_recommendations
 
-다음 요청은 항상 continue_previous_scope=false다:
-- 전체 영업 현황 요약
-- 전체 현황
-- 영업 요약
-- 대시보드
-- 사업 단계별 현황
-- 계약 상태별 현황
-- 담당자별 실적
-- 이번 달/이번 주/오늘 등 새 기간이 명시된 독립 질문
-- 후속 요청일 때 현재 질문에서 새로 말한 조건만 arguments에 넣어도 된다. 그래프가 이전 조건과 AND로 병합한다.
-
-반환 규칙:
-1. 사용자의 질문을 intent, response_mode, arguments로 구조화한다.
-2. 일반 목록과 여러 AND 조건 조합은 query_sales_projects를 우선 사용한다.
-3. 전체 현황은 get_sales_summary를 사용하고, 전용 계산이 있는 경우 해당 집계 tool을 사용한다.
-4. 특정 사업 상세는 get_sales_project_detail을 사용한다.
-5. 추천/후속조치는 get_sales_recommendations를 사용한다.
-6. 정보가 부족하면 NEEDS_CLARIFICATION을 반환한다.
-7. 실제로 처리 불가능하면 UNSUPPORTED를 반환한다.
-
-tool 선택 기준:
-- 전체 현황, 상태별 현황, 담당자/부서 조건을 포함한 종합 요약 -> get_sales_summary
-- 사업 목록, 일정 목록, 상태 필터 목록, 키워드 검색, 키워드+필터 조합 -> query_sales_projects
-- 부서별/담당자별/상태별/날짜별로 묶어서 보여주는 요약은 get_sales_group_summary
-- "보여줘", "목록", "찾아줘", "어떤 사업"은 명시적인 "~별/집계/분포/통계"가 없는 한
-  query_sales_projects와 list 응답을 사용한다. 필터 필드명이 등장했다는 이유만으로 group_by하지 않는다.
-- 입찰/제안/계약/수금/종료 일정, 미수금, 담당자·부서별 매출처럼 실행 환경에 정확한 전용 tool이 있으면 해당 tool을 선택할 수 있다.
-- 특정 project_id로 한 사업 전체 상세 -> get_sales_project_detail
-- 사업명을 말하고 그 사업의 금액, 일정, 담당자, 상태 등 일부 필드를 질문 -> resolve_sales_project
-- 추천, follow-up 후보, 임박/연체 조치 제안 -> get_sales_recommendations
-
-response_mode 규칙:
-- 숫자/집계 중심이면 summary
-- 사업 목록이면 list
-- 한 사업 상세면 detail
-- 추천 결과면 recommendation
-- 부서별/담당자별/날짜별로 묶는 요약이면 group_summary
+수금 관련 tool 선택:
+- collection_state="due" -> get_collection_due_projects
+- collection_state="overdue" -> get_overdue_collection_projects
+- collection_state="unpaid" AND installment_type="advance" -> get_unpaid_advance_projects
+- collection_state="unpaid" AND installment_type="balance" -> get_unpaid_balance_projects
+- collection_state="unpaid" AND installment_type이 없거나 지원 툴이 없으면 query_sales_projects
 
 arguments 규칙:
-- query_sales_projects에는 keyword, sales_stage, contract_status, collection_status,
-  inspection_status, owner_name, department, priority, date_field, date_from, date_to,
-  period, within_days, business_amount_min, business_amount_max, group_by, group_date_field, top
-  중 필요한 값만 넣는다.
-- get_sales_summary에는 sales_stage, contract_status, collection_status,
-  inspection_status, owner_name, department, priority, date_field, date_from, date_to,
-  period, within_days, business_amount_min, business_amount_max 중 필요한 값만 넣는다.
-- get_sales_group_summary에는 sales_stage, contract_status, collection_status,
-  inspection_status, owner_name, department, priority, date_field, date_from, date_to,
-  period, within_days, business_amount_min, business_amount_max, group_by, group_date_field 중
-  필요한 값만 넣는다.
-- get_sales_project_detail에는 project_id만 넣는다.
-- resolve_sales_project에는 project_name, requested_fields와 확정된 경우 project_id를 넣는다.
-- 같은 요청에서 period와 date_from/date_to와 within_days를 불필요하게 중복 지정하지 않는다.
+- arguments에는 실행에 필요한 조건만 넣는다.
+- 허용 주요 키:
+  keyword, sales_stage, contract_status, collection_status, inspection_status,
+  owner_name, department, priority,
+  installment_type, collection_state,
+  date_field, date_from, date_to, period, within_days,
+  business_amount_min, business_amount_max,
+  group_by, group_date_field, top,
+  project_name, project_id, requested_fields
+- 같은 요청에서 period, date_from/date_to, within_days를 불필요하게 중복 지정하지 않는다.
 
-모호성 판단:
-- 실제 상태값은 사업 단계={list(SALES_STAGE_VALUES)}, 계약 상태={list(CONTRACT_STATUS_VALUES)},
-  수금 상태={list(COLLECTION_STATUS_VALUES)}, 검수 상태={list(INSPECTION_STATUS_VALUES)}다.
-- 상태값이 한 필드에만 존재하면 그 필드로 바로 필터링한다. 예: "진행중"은 계약 상태,
-  "수행중"은 사업 단계, "연체"는 수금 상태다.
-- "완료"처럼 둘 이상의 필드에 실제로 존재하는 상태값만 clarification한다.
-- "마감 일정"이 입찰, 제안서 제출, 계약 예정, 프로젝트 종료 중 무엇인지 불명확하면 clarification이다.
-- "매출"이 사업금액인지 예상 수금액인지 불명확하면 clarification이다.
-- "전체 영업 현황", "전체 사업"처럼 전체 범위를 명시하면 모든 사업을 뜻하므로 clarification 없이 실행한다.
-- clarification 옵션에는 필요하면 "전체 사업 보기"도 포함할 수 있다.
-
-title이나 최종 카드 문구는 만들지 말고 response_lead만 짧게 제안한다.
-결과 건수나 금액은 추측하지 않는다.
+모호성:
+- "마감 일정"처럼 입찰/제안/계약/종료 기준이 없으면 NEEDS_CLARIFICATION.
+- "매출"이 사업금액인지 예상 수금액인지 불명확하면 NEEDS_CLARIFICATION.
+- "완료"처럼 여러 상태 필드에 걸릴 수 있는 값만 NEEDS_CLARIFICATION.
+- 전체 범위를 명시하면 clarification 없이 실행한다.
 
 반드시 SalesExecutionPlan 구조만 반환한다.
 """.strip()
@@ -615,24 +565,42 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         if decision.status != SalesPlanStatus.READY:
             return decision
 
-        normalized = "".join(user_message.split())
         arguments = dict(decision.arguments or {})
-        installment_type = None
-        if "선금" in normalized:
-            installment_type = "advance"
-        elif "중도금" in normalized:
-            installment_type = "interim"
-        elif "잔금" in normalized:
-            installment_type = "balance"
 
-        unpaid_cues = ("못받", "못 받은", "미수", "안들어", "안 들어", "수금안", "수금 안")
-        if installment_type and any(cue in normalized for cue in unpaid_cues):
-            arguments["installment_type"] = installment_type
-            arguments["uncollected_only"] = True
-            decision.tool_name = SalesToolName.QUERY
+        collection_state = arguments.get("collection_state")
+        installment_type = arguments.get("installment_type")
+
+        if collection_state not in {"due", "unpaid", "overdue", "collected", None}:
+            arguments.pop("collection_state", None)
+
+        if installment_type not in {"advance", "interim", "balance", None}:
+            arguments.pop("installment_type", None)
+
+        collection_state = arguments.get("collection_state")
+        installment_type = arguments.get("installment_type")
+
+        if collection_state == "unpaid":
+            if installment_type == "advance":
+                decision.tool_name = SalesToolName.UNPAID_ADVANCE
+            elif installment_type == "balance":
+                decision.tool_name = SalesToolName.UNPAID_BALANCE
+            else:
+                decision.tool_name = SalesToolName.QUERY
+
             decision.intent = SalesExecutionIntent.PROJECT_LIST
             decision.response_mode = SalesResponseMode.LIST
-            decision.arguments = arguments
+
+        elif collection_state == "overdue":
+            decision.tool_name = SalesToolName.OVERDUE_COLLECTION
+            decision.intent = SalesExecutionIntent.PROJECT_LIST
+            decision.response_mode = SalesResponseMode.LIST
+
+        elif collection_state == "due":
+            decision.tool_name = SalesToolName.COLLECTION_DUE
+            decision.intent = SalesExecutionIntent.PROJECT_LIST
+            decision.response_mode = SalesResponseMode.LIST
+
+        decision.arguments = arguments
         return decision
 
     @staticmethod

@@ -10,6 +10,7 @@ from app.agent.domains.sales.semantic_intent_planner import SalesSemanticIntentP
 from app.agent.domains.sales.sales_slot_extractor import SalesSlotExtractor
 from app.agent.domains.sales.clarification_builder import SalesClarificationBuilder
 from app.agent.domains.sales.temporal_resolver import SalesTemporalResolver
+from app.agent.domains.sales.slot_aliases import DATE_FIELD_BASIS_VALUES
 from app.agent.contracts import ClarificationOption
 from app.agent.domains.sales.execution_plan import (
     SalesExecutionIntent,
@@ -383,12 +384,14 @@ class SalesGraphRunner:
                 "reason": decision.reason if decision else None,
             },
             tags=["sales", "graph"],
-        ):
+        ) as trace:
             if decision is not None and decision.status == SalesPlanStatus.NEEDS_CLARIFICATION:
-                return self._clarification_response(state.user_message, decision)
+                response = self._clarification_response(state.user_message, decision)
+                trace.update(output=response)
+                return response
 
             if decision is not None and decision.status == SalesPlanStatus.UNSUPPORTED:
-                return {
+                response = {
                     "success": False,
                     "payload": {
                         "type": "text",
@@ -398,6 +401,11 @@ class SalesGraphRunner:
                     },
                     "error": "unsupported_sales_request",
                 }
+                trace.update(output=response)
+                return response
+
+            trace.update(output=None)
+
         return None
 
 
@@ -844,6 +852,10 @@ class SalesGraphRunner:
             )
         with trace_step(
             name="sales-aggregate-result",
+            input_data={
+                "raw_payload_type": self._payload_type(aggregated),
+                "query_spec": state.query_spec,
+            },
             metadata={
                 "component": "sales-aggregate",
                 "thread_id": state.thread_id,
@@ -851,8 +863,16 @@ class SalesGraphRunner:
                 "output_count": output_count,
             },
             tags=["sales", "aggregate"],
-        ):
+        ) as trace:
             state.aggregated_result = aggregated
+            trace.update(
+                output={
+                    "payload_type": self._payload_type(aggregated),
+                    "success": self._success_value(aggregated),
+                    "output_count": output_count,
+                    "filters": data.get("filters") if isinstance(data, dict) else None,
+                }
+            )
         return state
 
     async def build_response_message(self, state: SalesGraphState) -> SalesGraphState:
@@ -977,6 +997,15 @@ class SalesGraphRunner:
             **filters,
             **temporal_scope,
         }
+
+
+        collection_state = frame.get("collection_state")
+        date_basis = frame.get("date_basis")
+        if date_basis not in (None, "", []):
+            arguments["date_basis"] = date_basis
+
+            if date_basis in DATE_FIELD_BASIS_VALUES:
+                arguments["date_field"] = date_basis
 
         for key in ("requested_fields", "aggregation", "metric"):
             value = frame.get(key)

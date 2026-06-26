@@ -22,6 +22,14 @@ class SalesSlotPlan(BaseModel):
     aggregation: str | None = None
     metric: str | None = None
     date_basis: str | None = None
+
+    # 수금 상태 의미 슬롯
+    # due: 수금 예정
+    # unpaid: 미수 / 아직 못 받음
+    # overdue: 예정일 지남 + 미수
+    # collected: 수금 완료
+    collection_state: str | None = None
+
     continue_previous_scope: bool = False
 
 
@@ -31,12 +39,6 @@ def normalize_sales_slot_plan(
 ) -> SalesSlotPlan:
     """
     LLM 결과를 도메인 규칙으로 보정한다.
-
-    원칙:
-    - temporal_scope는 기간만 담당한다.
-    - date_basis는 날짜 기준 필드만 담당한다.
-    - LLM이 temporal_scope.date_field를 넣어도 제거한다.
-    - 사용자 발화에서 명확한 날짜 기준이 있으면 date_basis를 확정한다.
     """
 
     plan.temporal_scope.pop("date_field", None)
@@ -44,6 +46,18 @@ def normalize_sales_slot_plan(
     inferred_date_basis = infer_date_basis_from_text(user_message)
     if inferred_date_basis:
         plan.date_basis = inferred_date_basis
+
+    filters = dict(plan.filters or {})
+
+    collection_state = getattr(plan, "collection_state", None)
+    collection_state = getattr(plan, "collection_state", None)
+
+    if collection_state in {"unpaid", "uncollected"}:
+        filters["uncollected_only"] = True
+
+    plan.filters = filters
+
+    plan.filters = filters
 
     return plan
 
@@ -64,6 +78,7 @@ SALES_SLOT_EXAMPLES = """
   "aggregation": null,
   "metric": null,
   "date_basis": "bid_due_date",
+  "collection_state": null,
   "continue_previous_scope": false
 }
 
@@ -81,6 +96,7 @@ SALES_SLOT_EXAMPLES = """
   "aggregation": null,
   "metric": null,
   "date_basis": "contract_due_date",
+  "collection_state": null,
   "continue_previous_scope": false
 }
 
@@ -98,6 +114,7 @@ SALES_SLOT_EXAMPLES = """
   "aggregation": "sum",
   "metric": "business_amount",
   "date_basis": null,
+  "collection_state": null,
   "continue_previous_scope": false
 }
 
@@ -115,6 +132,7 @@ SALES_SLOT_EXAMPLES = """
   "aggregation": "count",
   "metric": "project",
   "date_basis": null,
+  "collection_state": null,
   "continue_previous_scope": false
 }
 
@@ -130,6 +148,61 @@ SALES_SLOT_EXAMPLES = """
   "aggregation": "sum",
   "metric": "business_amount",
   "date_basis": null,
+  "collection_state": null,
+  "continue_previous_scope": false
+}
+
+사용자: 선금 못 받은 사업 보여줘
+반환:
+{
+  "filters": {
+    "installment_type": "advance"
+  },
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": null,
+  "collection_state": "unpaid",
+  "continue_previous_scope": false
+}
+
+사용자: 선금 연체 사업 보여줘
+반환:
+{
+  "filters": {
+    "installment_type": "advance"
+  },
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": null,
+  "collection_state": "overdue",
+  "continue_previous_scope": false
+}
+
+사용자: 수금 연체 사업 보여줘
+반환:
+{
+  "filters": {
+    "collection_status": "연체"
+  },
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": null,
+  "collection_state": null,
   "continue_previous_scope": false
 }
 """
@@ -159,6 +232,7 @@ tool 이름은 절대 고르지 않는다.
 - aggregation
 - metric
 - date_basis
+- collection_state
 
 중요 원칙:
 - temporal_scope에는 기간 정보만 넣는다.
@@ -167,6 +241,10 @@ tool 이름은 절대 고르지 않는다.
 - 날짜 기준이 불명확하면 date_basis는 null로 둔다.
 - "마감"만 있고 입찰/제안서/계약/종료 등 기준이 없으면 date_basis는 null이다.
 - "입찰 마감", "계약 예정", "제안서 제출"처럼 기준이 명확하면 date_basis를 반드시 채운다.
+- collection_status 컬럼값으로 바로 표현 가능한 수금상태는 filters.collection_status에 넣는다.
+- collection_status 허용값은 "연체", "수금전", "수금완료"다.
+- collection_state는 날짜/수금일/회차를 조합해서 계산해야 하는 경우에만 사용한다.
+- 선금/중도금/잔금 같은 회차 정보는 filters.installment_type에 넣는다.
 
 사용 가능한 날짜 기준:
 {date_basis_prompt_lines()}
@@ -185,6 +263,26 @@ filters 예시:
 - {{"business_amount_min": 100000000}}
 - {{"owner_name": "홍길동"}}
 - {{"department": "솔루션영업팀"}}
+- {{"installment_type": "advance"}}
+- {{"installment_type": "interim"}}
+- {{"installment_type": "balance"}}
+
+수금 상태 정규화:
+- "수금 예정", "받을 예정", "입금 예정" -> collection_state="due"
+- "미수", "못 받은", "안 받은", "아직 안 들어온", "미입금" -> collection_state="unpaid"
+- "연체", "기한 지난", "예정일 지남", "예정일 지났는데 못 받은" -> collection_state="overdue"
+- "수금 완료", "받은", "입금된", "들어온" -> collection_state="collected"
+
+회차 표현 정규화:
+- "선금" -> filters.installment_type="advance"
+- "중도금" -> filters.installment_type="interim"
+- "잔금" -> filters.installment_type="balance"
+
+수금 상태 추출 예:
+- "선금 못 받은 사업" -> collection_state="unpaid", filters.installment_type="advance"
+- "선금 연체 사업" -> collection_state="overdue", filters.installment_type="advance"
+- "수금 연체 사업" -> collection_state="overdue", filters.installment_type 없음
+- "이번 달 선금 수금 예정" -> collection_state="due", filters.installment_type="advance", temporal_scope.period="this_month"
 
 group_by 값:
 - owner_name

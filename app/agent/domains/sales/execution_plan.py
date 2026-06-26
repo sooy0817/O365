@@ -11,10 +11,15 @@ class SalesToolName(str, Enum):
     PROJECT_LOOKUP = "resolve_sales_project"
     GROUP_SUMMARY = "get_sales_group_summary"
     QUERY = "query_sales_projects"
+
+    COLLECTION_DUE = "get_collection_due_projects"
+    OVERDUE_COLLECTION = "get_overdue_collection_projects"
+    UNPAID_ADVANCE = "get_unpaid_advance_projects"
+    UNPAID_BALANCE = "get_unpaid_balance_projects"
+
     RECOMMENDATIONS = "get_sales_recommendations"
     AUTO = "auto"
-
-
+    
 class SalesPlanStatus(str, Enum):
     READY = "READY"
     NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
