@@ -1,5 +1,20 @@
-.salesResultCard {
+/* 공통 초록색 강조 스타일 */
+.sales-highlight-card {
+  border-color: rgba(15, 118, 110, 0.3);
+  box-shadow: 0 4px 14px rgba(15, 118, 110, 0.12);
+}
+
+.sales-highlight-card-with-gradient {
+  border-color: rgba(15, 118, 110, 0.3);
+  box-shadow: 0 4px 14px rgba(15, 118, 110, 0.12);
+  background: linear-gradient(135deg, rgba(236, 253, 245, 0.5) 0%, rgba(255, 255, 255, 1) 100%);
+}
+
+.resultCard.salesResultCard {
   gap: 14px;
+  border-color: rgba(15, 118, 110, 0.3);
+  box-shadow: 0 4px 14px rgba(15, 118, 110, 0.12);
+  background: #fff;
 }
 
 .salesMetricsGrid {
@@ -18,10 +33,16 @@
 /* 대시보드용 MetricCard - 깔끔하고 세련된 스타일 */
 .salesMetricsGrid .metricCard {
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid #d8dee8;
   border-radius: 8px;
   padding: 18px 16px;
   text-align: center;
+  transition: all 0.2s ease;
+}
+
+.salesMetricsGrid .metricCard {
+  border-color: rgba(15, 118, 110, 0.3);
+  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.12);
 }
 
 .salesMetricsGrid .metricCardLabel {
@@ -60,8 +81,14 @@
 
 .sectionCard {
   background: #fff;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #d8dee8;
   border-radius: 12px;
+  transition: all 0.2s ease;
+}
+
+.sectionCard {
+  border-color: rgba(15, 118, 110, 0.3);
+  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.12);
 }
 
 .sectionCardHeader {
@@ -221,7 +248,8 @@
   transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
 
-.projectDetailCard-highlighted {
+.projectDetailCard-highlighted,
+.timelineItem-highlighted {
   border-color: rgba(15, 118, 110, 0.3);
   box-shadow: 0 4px 14px rgba(15, 118, 110, 0.12);
   background: linear-gradient(135deg, rgba(236, 253, 245, 0.5) 0%, rgba(255, 255, 255, 1) 100%);
@@ -277,7 +305,7 @@
   border-radius: 14px;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
   padding: 14px;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
 
 .projectListCard-highlighted {
@@ -344,12 +372,6 @@
   border-radius: 12px;
   background: #fff;
   transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
-}
-
-.timelineItem-highlighted {
-  border-color: rgba(15, 118, 110, 0.3);
-  box-shadow: 0 2px 8px rgba(15, 118, 110, 0.12);
-  background: linear-gradient(135deg, rgba(236, 253, 245, 0.5) 0%, rgba(255, 255, 255, 1) 100%);
 }
 
 .timelineTitle {
