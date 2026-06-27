@@ -106,9 +106,17 @@ def _compact_project(project: dict, highlight_fields: list[str] | None = None) -
         "collection_schedules",
         "matched_installments",
     )
+    
+    # Include requested highlight fields even if their values are None
     result = {key: project.get(key) for key in keys if project.get(key) is not None}
+    
+    # Ensure highlight fields are included even if None
     if highlight_fields:
+        for field in highlight_fields:
+            if field not in result and field in keys:
+                result[field] = project.get(field)
         result["highlight_fields"] = highlight_fields
+        
     return result
 
 

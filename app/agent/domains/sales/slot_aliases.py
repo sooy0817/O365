@@ -142,3 +142,30 @@ def requested_field_prompt_lines() -> str:
         f"- {item.label} 표현({', '.join(item.aliases)}) -> {item.field}"
         for item in REQUESTED_FIELD_ALIASES
     )
+
+
+def normalize_requested_field(field: str) -> str:
+    normalized = normalize_text(field)
+
+    for item in REQUESTED_FIELD_ALIASES:
+        candidates = (
+            item.field,
+            item.label,
+            *item.aliases,
+        )
+
+        if any(normalized == normalize_text(candidate) for candidate in candidates):
+            return item.field
+
+    return field
+
+
+def normalize_requested_fields(fields: list[str] | None) -> list[str]:
+    normalized_fields: list[str] = []
+
+    for field in fields or []:
+        normalized = normalize_requested_field(field)
+        if normalized not in normalized_fields:
+            normalized_fields.append(normalized)
+
+    return normalized_fields

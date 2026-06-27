@@ -10,7 +10,11 @@ from app.agent.domains.sales.semantic_intent_planner import SalesSemanticIntentP
 from app.agent.domains.sales.sales_slot_extractor import SalesSlotExtractor
 from app.agent.domains.sales.clarification_builder import SalesClarificationBuilder
 from app.agent.domains.sales.temporal_resolver import SalesTemporalResolver
-from app.agent.domains.sales.slot_aliases import DATE_FIELD_BASIS_VALUES
+from app.agent.domains.sales.slot_aliases import (
+    DATE_FIELD_BASIS_VALUES,
+    normalize_requested_field,
+    normalize_requested_fields,
+)
 from app.agent.contracts import ClarificationOption
 from app.agent.domains.sales.execution_plan import (
     SalesExecutionIntent,
@@ -616,7 +620,9 @@ class SalesGraphRunner:
         result = state.raw_result or {}
         status = result.get("status")
         candidates = result.get("candidates") or []
-        requested_fields = list(result.get("requested_fields") or [])
+        requested_fields = normalize_requested_fields(
+            list(result.get("requested_fields") or [])
+        )
         with trace_step(
             name="sales-check-project-match",
             metadata={
@@ -634,11 +640,24 @@ class SalesGraphRunner:
                 project["highlight_fields"] = requested_fields
                 labels = [self._lookup_field_label(field) for field in requested_fields]
                 field_text = "과 ".join(labels) if labels else "상세 정보"
+                
+                # Debug logging
+                print(f"[DEBUG] requested_fields: {requested_fields}")
+                print(f"[DEBUG] project keys: {list(project.keys())}")
+                print(f"[DEBUG] bid_due_date in project: {'bid_due_date' in project}")
+                print(f"[DEBUG] bid_due_date value: {project.get('bid_due_date')}")
+                
                 answers = [
                     self._project_field_answer(project, field)
                     for field in requested_fields
                 ]
+                
+                print(f"[DEBUG] raw answers before filtering: {answers}")
+                
                 answers = [answer for answer in answers if answer is not None]
+                
+                print(f"[DEBUG] filtered answers: {answers}")
+                
                 answer = answers[0] if len(answers) == 1 else None
                 message = f"{project.get('project_name') or '해당 사업'}의 {field_text}은 다음과 같습니다."
                 if answer is not None:
@@ -1133,18 +1152,20 @@ class SalesGraphRunner:
 
     @classmethod
     def _project_field_answer(cls, project: dict[str, Any], field: str) -> dict[str, Any] | None:
-        if field not in project:
-            return None
-        value = project.get(field)
-        value_type = cls._answer_value_type(field)
+        # Get value even if key doesn't exist (will be None)
+        field_key = normalize_requested_field(field)
+
+        value = project.get(field_key)
+        value_type = cls._answer_value_type(field_key)
+
         return {
-            "label": cls._lookup_field_label(field),
-            "field": field,
+            "label": cls._lookup_field_label(field_key),
+            "field": field_key,
+            "raw_field": field,
             "value": value,
             "value_type": value_type,
             "formatted_value": cls._format_answer_value(value, value_type),
         }
-
     @staticmethod
     def _answer_value_type(field: str) -> str:
         if field.endswith("_date") or field in {"contract_date", "tax_invoice_date"}:
