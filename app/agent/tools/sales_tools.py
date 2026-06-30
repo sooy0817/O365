@@ -150,7 +150,7 @@ def _scope_label(
         return f"{within_days}일 이내"
     if date_from or date_to:
         return f"{date_from or '시작일'}부터 {date_to or '종료일'}까지"
-    return PERIOD_LABELS.get(period or "this_month", period or "이번 달")
+    return PERIOD_LABELS.get(period or "", period or "선택한 기간")
 
 
 def _summary_scope_text(filters: dict | None) -> str:

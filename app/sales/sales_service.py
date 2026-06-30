@@ -115,7 +115,7 @@ class SalesService:
         elif period == "next_year":
             start, end = date(today.year + 1, 1, 1), date(today.year + 1, 12, 31)
         else:
-            start, end = self._month_range(today)
+            start, end = None, None
         if start and end and start > end:
             raise ValueError("date_from cannot be later than date_to.")
         return start, end

@@ -4,12 +4,17 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.agent.domains.sales.semantic_plan import SalesClarificationOption
+from app.agent.domains.sales.slot_definitions import SlotDefinition
 from app.observability.langfuse_tracing import get_langchain_config
 
 
 class SalesClarificationPlan(BaseModel):
     clarification_question: str
-    clarification_options: list[SalesClarificationOption] = Field(min_length=2)
+    clarification_options: list[SalesClarificationOption] = Field(default_factory=list)
+
+
+class SalesClarificationQuestion(BaseModel):
+    clarification_question: str
 
 
 def build_sales_clarification_prompt(planning_context: dict[str, Any]) -> str:
@@ -101,10 +106,35 @@ tool 이름은 절대 고르지 않는다.
 """
 
 
+def build_sales_required_slot_prompt(planning_context: dict[str, Any]) -> str:
+    context_json = json.dumps(planning_context, ensure_ascii=False, default=str)
+
+    return f"""
+당신은 영업 HITL 질문 문구를 만드는 Sales Clarification Writer입니다.
+
+실행 환경:
+{context_json}
+
+반드시 SalesClarificationQuestion 구조로만 반환하세요.
+
+목표:
+- 사용자의 원문과 현재까지 확정된 인자, 부족한 슬롯 정보를 보고 가장 먼저 물어야 할 질문 한 문장을 만듭니다.
+- 질문은 자연스럽고 간결해야 합니다.
+- 질문은 한 번에 하나의 핵심 슬롯만 묻는 것을 우선합니다.
+- option_candidates가 있으면 그 선택지들을 자연스럽게 고를 수 있도록 질문을 작성합니다.
+- option_candidates의 arguments_patch를 새로 만들거나 변경하지 않습니다.
+- slot_metadata의 description/examples를 참고하되 그대로 복사하지 말고 문맥에 맞게 표현합니다.
+""".strip()
+
+
 class SalesClarificationBuilder:
     def __init__(self, llm: Any):
         self.builder = llm.with_structured_output(
             SalesClarificationPlan,
+            method="function_calling",
+        )
+        self.question_builder = llm.with_structured_output(
+            SalesClarificationQuestion,
             method="function_calling",
         )
 
@@ -115,7 +145,49 @@ class SalesClarificationBuilder:
         planning_context: dict[str, Any],
         ambiguities: list[str],
         current_arguments: dict[str, Any],
+        missing_information: list[str] | None = None,
+        slot_metadata: dict[str, Any] | None = None,
+        option_candidates: list[dict[str, Any]] | None = None,
     ) -> SalesClarificationPlan:
+        missing_information = missing_information or []
+        slot_metadata = slot_metadata or {}
+        option_candidates = option_candidates or []
+
+        if missing_information:
+            question_payload = {
+                "user_message": user_message,
+                "missing_information": missing_information,
+                "current_arguments": current_arguments,
+                "slot_metadata": slot_metadata,
+                "option_candidates": option_candidates,
+            }
+
+            result = await self.question_builder.ainvoke(
+                [
+                    ("system", build_sales_required_slot_prompt(planning_context)),
+                    ("user", json.dumps(question_payload, ensure_ascii=False, default=str)),
+                ],
+                config=get_langchain_config(
+                    tags=["sales-clarification-writer"],
+                    metadata={"component": "sales-clarification-writer"},
+                ),
+            )
+            if isinstance(result, SalesClarificationQuestion):
+                question = result.clarification_question
+            elif hasattr(result, "clarification_question"):
+                question = str(getattr(result, "clarification_question"))
+            else:
+                question = SalesClarificationQuestion.model_validate(
+                    result
+                ).clarification_question
+            return SalesClarificationPlan(
+                clarification_question=question,
+                clarification_options=[
+                    SalesClarificationOption.model_validate(option)
+                    for option in option_candidates
+                ],
+            )
+
         input_payload = {
             "user_message": user_message,
             "ambiguities": ambiguities,
@@ -137,3 +209,44 @@ class SalesClarificationBuilder:
             return result
 
         return SalesClarificationPlan.model_validate(result)
+
+    async def build_required_slot_question(
+        self,
+        *,
+        user_message: str,
+        planning_context: dict[str, Any],
+        expected_slot: str,
+        missing_information: list[str],
+        current_arguments: dict[str, Any],
+        slot_definition: SlotDefinition,
+        option_candidates: list[dict[str, Any]],
+    ) -> SalesClarificationQuestion:
+        question_payload = {
+            "user_message": user_message,
+            "expected_slot": expected_slot,
+            "missing_information": missing_information,
+            "current_arguments": current_arguments,
+            "slot_definition": {
+                "name": slot_definition.name,
+                "description": slot_definition.description,
+                "examples": list(slot_definition.examples),
+            },
+            "option_candidates": option_candidates,
+        }
+        result = await self.question_builder.ainvoke(
+            [
+                ("system", build_sales_required_slot_prompt(planning_context)),
+                ("user", json.dumps(question_payload, ensure_ascii=False, default=str)),
+            ],
+            config=get_langchain_config(
+                tags=["sales-clarification-writer"],
+                metadata={"component": "sales-clarification-writer"},
+            ),
+        )
+        if isinstance(result, SalesClarificationQuestion):
+            return result
+        if hasattr(result, "clarification_question"):
+            return SalesClarificationQuestion(
+                clarification_question=str(getattr(result, "clarification_question"))
+            )
+        return SalesClarificationQuestion.model_validate(result)

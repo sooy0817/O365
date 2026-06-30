@@ -9,10 +9,13 @@ from app.agent.contracts import (
     AgentDomain,
     Channel,
     ClarificationDecision,
+    ClarificationType,
     ClarificationOption,
     ConfirmationDecision,
+    DomainCandidateScore,
     PendingAction,
     PendingClarification,
+    RouteAssessment,
     RouteDecision,
     RouteSource,
 )
@@ -31,6 +34,8 @@ class O365Orchestrator:
         confirmation_resolver: Any | None = None,
         pending_clarification_store: PendingClarificationStore | None = None,
         clarification_resolver: Any | None = None,
+        route_validator: Any | None = None,
+        route_clarification_builder: Any | None = None,
         todo_agent: Any | None = None,
         lists_agent: Any | None = None,
         sales_agent: Any | None = None,
@@ -93,6 +98,29 @@ class O365Orchestrator:
             pending_clarification_store or PendingClarificationStore()
         )
         self.clarification_resolver = clarification_resolver
+        if route_validator is None:
+            from app.agent.routing.route_validation import RouteValidator
+            from app.agent.routing.validators.lists_route_validator import (
+                ListsRouteValidator,
+            )
+            from app.agent.routing.validators.sales_route_validator import (
+                SalesRouteValidator,
+            )
+
+            route_validator = RouteValidator(
+                validators={
+                    AgentDomain.SALES: SalesRouteValidator(),
+                    AgentDomain.LISTS: ListsRouteValidator(),
+                }
+            )
+        if route_clarification_builder is None:
+            from app.agent.routing.route_clarification_builder import (
+                RouteClarificationBuilder,
+            )
+
+            route_clarification_builder = RouteClarificationBuilder()
+        self.route_validator = route_validator
+        self.route_clarification_builder = route_clarification_builder
         self.active_domains: dict[str, AgentDomain] = {}
 
     async def run(
@@ -271,6 +299,72 @@ class O365Orchestrator:
                     arguments = dict(claimed.base_arguments)
                     if selected is not None:
                         arguments.update(selected.arguments_patch)
+                    if claimed.clarification_type == ClarificationType.ROUTE_DOMAIN.value:
+                        selected_domain_name = (
+                            (selected.arguments_patch or {}).get("selected_domain")
+                            if selected is not None
+                            else None
+                        ) or resolution.arguments_patch.get("selected_domain")
+                        try:
+                            selected_domain = (
+                                AgentDomain(str(selected_domain_name))
+                                if selected_domain_name
+                                else None
+                            )
+                        except Exception:
+                            selected_domain = None
+                        if selected_domain is None:
+                            response = self._pending_clarification_response(
+                                claimed,
+                                message="어느 종류의 목록인지 조금만 더 구체적으로 말씀해 주세요.",
+                            )
+                            trace.update(output=self._trace_output(response))
+                            return response
+                        self.active_domains[conversation_key] = selected_domain
+                        agent = self.domain_agents.get(selected_domain)
+                        if agent is None:
+                            response = self._unsupported_domain_response(selected_domain)
+                        else:
+                            response = await agent.run(
+                                user_id=user_id,
+                                user_message=claimed.original_message,
+                                access_token=access_token,
+                                thread_id=conversation_key,
+                            )
+                            response = self._capture_pending_action(
+                                conversation_key=conversation_key,
+                                response=response,
+                                domain=selected_domain,
+                            )
+                            response = self._capture_pending_clarification(
+                                conversation_key=conversation_key,
+                                response=response,
+                                domain=selected_domain,
+                            )
+                        trace.update(output=self._trace_output(response))
+                        return response
+                    if (
+                        claimed.domain == AgentDomain.SALES
+                        and claimed.allow_free_text
+                        and selected is None
+                        and claimed.expected_slot
+                    ):
+                        try:
+                            from app.agent.domains.sales.clarification_answer_resolver import (
+                                SalesClarificationAnswerResolver,
+                            )
+
+                            sales_llm = getattr(self.sales_agent, "llm", None)
+                            arguments.update(
+                                await SalesClarificationAnswerResolver(sales_llm).resolve(
+                                    expected_slot=claimed.expected_slot,
+                                    user_message=user_message,
+                                    planning_context=claimed.slot_metadata,
+                                    base_arguments=arguments,
+                                )
+                            )
+                        except Exception as error:
+                            print("[Sales Clarification Answer Resolver Error]", repr(error))
                     arguments.update(resolution.arguments_patch)
                     clarified_message = (
                         f"원래 질문: {claimed.original_message}\n"
@@ -368,18 +462,67 @@ class O365Orchestrator:
                 )
                 return response
 
-            self.active_domains[conversation_key] = decision.domain
+            try:
+                route_assessment = await self._validate_route(
+                    user_message=user_message,
+                    route_decision=decision,
+                    active_domain=active_domain,
+                )
+            except Exception as error:
+                print("[Route Validation Error]", repr(error))
+                route_assessment = RouteAssessment(
+                    selected_domain=decision.domain,
+                    candidates=[
+                        DomainCandidateScore(
+                            domain=decision.domain,
+                            router_confidence=decision.confidence,
+                            validator_confidence=decision.confidence,
+                            combined_confidence=decision.confidence,
+                            reason=decision.reason,
+                        )
+                    ],
+                    ambiguity_level="low",
+                    needs_clarification=False,
+                    clarification_reason=None,
+                    confidence_margin=decision.confidence,
+                )
+
+            if route_assessment.needs_clarification:
+                response = await self._build_route_clarification_response(
+                    user_message=user_message,
+                    assessment=route_assessment,
+                )
+                response = self._capture_pending_clarification(
+                    conversation_key=conversation_key,
+                    response=response,
+                    domain=AgentDomain.GENERAL,
+                )
+                trace.update(
+                    output=self._trace_output(response),
+                    metadata={
+                        "route_source": decision.source.value,
+                        "route_confidence": decision.confidence,
+                        "route_validation_clarification": True,
+                        "route_ambiguity_level": route_assessment.ambiguity_level,
+                        "route_confidence_margin": route_assessment.confidence_margin,
+                    },
+                )
+                return response
+
+            final_domain = route_assessment.selected_domain or decision.domain
+            self.active_domains[conversation_key] = final_domain
             trace.update(
                 metadata={
-                    "route_domain": decision.domain.value,
+                    "route_domain": final_domain.value,
                     "route_source": decision.source.value,
                     "route_confidence": decision.confidence,
                     "route_reason": decision.reason,
-                    "fallback": decision.domain not in self.domain_agents,
+                    "route_confidence_margin": route_assessment.confidence_margin,
+                    "fallback": final_domain not in self.domain_agents,
                 }
             )
 
-            agent = self.domain_agents.get(decision.domain)
+            agent = self.domain_agents.get(final_domain)
             if agent is not None:
                 response = await agent.run(
                     user_id=user_id,
@@ -390,15 +533,15 @@ class O365Orchestrator:
                 response = self._capture_pending_action(
                     conversation_key=conversation_key,
                     response=response,
-                    domain=decision.domain,
+                    domain=final_domain,
                 )
                 response = self._capture_pending_clarification(
                     conversation_key=conversation_key,
                     response=response,
-                    domain=decision.domain,
+                    domain=final_domain,
                 )
             else:
-                response = self._unsupported_domain_response(decision.domain)
+                response = self._unsupported_domain_response(final_domain)
 
             trace.update(output=self._trace_output(response))
             return response
@@ -474,6 +617,19 @@ class O365Orchestrator:
             active_domain=active_domain,
         )
 
+    async def _validate_route(
+        self,
+        *,
+        user_message: str,
+        route_decision: RouteDecision,
+        active_domain: AgentDomain | None,
+    ) -> RouteAssessment:
+        return await self.route_validator.assess(
+            user_message=user_message,
+            router_decision=route_decision,
+            active_domain=active_domain,
+        )
+
     async def _resolve_confirmation(
         self,
         user_message: str,
@@ -502,6 +658,53 @@ class O365Orchestrator:
             user_message=user_message,
             pending=pending,
         )
+
+    async def _build_route_clarification_response(
+        self,
+        *,
+        user_message: str,
+        assessment: RouteAssessment,
+    ) -> dict:
+        question = await self.route_clarification_builder.build(
+            user_message=user_message,
+            candidates=assessment.candidates,
+        )
+        options = self.route_clarification_builder.build_options(assessment.candidates)
+        return {
+            "success": True,
+            "payload": {
+                "type": "clarification_required",
+                "title": "추가 정보가 필요합니다.",
+                "message": question.question,
+                "data": {
+                    "pending_clarification": {
+                        "clarification_type": ClarificationType.ROUTE_DOMAIN.value,
+                        "original_message": user_message,
+                        "target_tool": "route_domain",
+                        "base_arguments": {},
+                        "question": question.question,
+                        "options": [option.model_dump() for option in options],
+                        "allow_free_text": True,
+                        "expected_slot": "route_domain",
+                        "missing_information": ["route_domain"],
+                        "slot_metadata": {
+                            "name": "route_domain",
+                            "description": "요청을 어떤 도메인으로 처리할지",
+                            "examples": [option.label for option in options],
+                        },
+                        "confidence_meta": {
+                            "ambiguity_level": assessment.ambiguity_level,
+                            "confidence_margin": assessment.confidence_margin,
+                        },
+                        "route_candidates": [
+                            candidate.model_dump()
+                            for candidate in assessment.candidates
+                        ],
+                    }
+                },
+            },
+            "error": None,
+        }
 
     def _capture_pending_clarification(
         self,
@@ -536,6 +739,20 @@ class O365Orchestrator:
                 question=str(prepared["question"]),
                 options=options,
                 allow_free_text=bool(prepared.get("allow_free_text", True)),
+                clarification_type=(
+                    str(prepared.get("clarification_type"))
+                    if prepared.get("clarification_type") is not None
+                    else None
+                ),
+                expected_slot=(
+                    str(prepared.get("expected_slot"))
+                    if prepared.get("expected_slot") is not None
+                    else None
+                ),
+                missing_information=list(prepared.get("missing_information") or []),
+                slot_metadata=dict(prepared.get("slot_metadata") or {}),
+                confidence_meta=dict(prepared.get("confidence_meta") or {}),
+                route_candidates=list(prepared.get("route_candidates") or []),
                 created_at=now,
                 expires_at=now + timedelta(seconds=self._clarification_ttl_seconds()),
             )
@@ -712,6 +929,12 @@ class O365Orchestrator:
                         else None
                     ),
                     "allow_free_text": pending.allow_free_text,
+                    "clarification_type": pending.clarification_type,
+                    "expected_slot": pending.expected_slot,
+                    "missing_information": pending.missing_information,
+                    "slot_metadata": pending.slot_metadata,
+                    "confidence_meta": pending.confidence_meta,
+                    "route_candidates": pending.route_candidates,
                     "options": [
                         {
                             "id": option.id,

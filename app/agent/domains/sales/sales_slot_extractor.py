@@ -15,6 +15,7 @@ from app.agent.domains.sales.slot_aliases import (
 class SalesSlotPlan(BaseModel):
     filters: dict[str, Any] = Field(default_factory=dict)
     temporal_scope: dict[str, Any] = Field(default_factory=dict)
+    temporal_hint: str | None = None
     group_by: str | None = None
     group_date_field: str | None = None
     project_name_candidate: str | None = None
@@ -22,14 +23,7 @@ class SalesSlotPlan(BaseModel):
     aggregation: str | None = None
     metric: str | None = None
     date_basis: str | None = None
-
-    # 수금 상태 의미 슬롯
-    # due: 수금 예정
-    # unpaid: 미수 / 아직 못 받음
-    # overdue: 예정일 지남 + 미수
-    # collected: 수금 완료
     collection_state: str | None = None
-
     continue_previous_scope: bool = False
 
 
@@ -37,33 +31,75 @@ def normalize_sales_slot_plan(
     user_message: str,
     plan: SalesSlotPlan,
 ) -> SalesSlotPlan:
-    """
-    LLM 결과를 도메인 규칙으로 보정한다.
-    """
-
     plan.temporal_scope.pop("date_field", None)
 
     inferred_date_basis = infer_date_basis_from_text(user_message)
     if inferred_date_basis:
         plan.date_basis = inferred_date_basis
 
-    filters = dict(plan.filters or {})
+        if not plan.requested_fields:
+            plan.requested_fields = [inferred_date_basis]
 
-    collection_state = getattr(plan, "collection_state", None)
+    filters = dict(plan.filters or {})
     collection_state = getattr(plan, "collection_state", None)
 
     if collection_state in {"unpaid", "uncollected"}:
         filters["uncollected_only"] = True
 
     plan.filters = filters
-
-    plan.filters = filters
-
     return plan
 
 
 SALES_SLOT_EXAMPLES = """
 예시:
+사용자: 중앙문화재단 컨설팅 사업 002의 입찰마감일 알려줘
+반환:
+{
+  "filters": {},
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": "중앙문화재단 컨설팅 사업 002",
+  "requested_fields": ["bid_due_date"],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": "bid_due_date",
+  "collection_state": null,
+  "continue_previous_scope": false
+}
+
+사용자: 국민데이터 클라우드 전환 사업의 사업금액 알려줘
+반환:
+{
+  "filters": {},
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": "국민데이터 클라우드 전환 사업",
+  "requested_fields": ["business_amount"],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": null,
+  "collection_state": null,
+  "continue_previous_scope": false
+}
+
+사용자: 한빛은행 AI 상담 구축 사업 담당자 누구야?
+반환:
+{
+  "filters": {},
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": "한빛은행 AI 상담 구축 사업",
+  "requested_fields": ["owner_name"],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": null,
+  "collection_state": null,
+  "continue_previous_scope": false
+}
+
 사용자: 3일 내 입찰 마감인 사업 알려줘
 반환:
 {
@@ -236,11 +272,17 @@ tool 이름은 절대 고르지 않는다.
 
 중요 원칙:
 - temporal_scope에는 기간 정보만 넣는다.
+- temporal_hint에는 사용자가 말한 기간 표현을 짧게 보존한다.
 - temporal_scope에는 date_field를 넣지 않는다.
 - 날짜 기준 필드는 date_basis에 넣는다.
 - 날짜 기준이 불명확하면 date_basis는 null로 둔다.
 - "마감"만 있고 입찰/제안서/계약/종료 등 기준이 없으면 date_basis는 null이다.
 - "입찰 마감", "계약 예정", "제안서 제출"처럼 기준이 명확하면 date_basis를 반드시 채운다.
+- 특정 사업의 특정 정보를 묻는 경우 project_name_candidate와 requested_fields를 반드시 채운다.
+- project_name_candidate는 실제 존재 여부를 판단하지 않는다.
+- 사업명이 정확하지 않거나 유사명일 수 있어도 사용자가 말한 사업명 후보 문자열을 그대로 넣는다.
+- 완전 일치 여부와 유사 후보 판단은 resolve_sales_project 단계에서 한다.
+- "~의 [필드명] 알려줘", "~ [필드명] 알려줘", "~ 담당자 누구야" 형태이면 필드명 앞의 문구를 project_name_candidate로 본다.
 - collection_status 컬럼값으로 바로 표현 가능한 수금상태는 filters.collection_status에 넣는다.
 - collection_status 허용값은 "연체", "수금전", "수금완료"다.
 - collection_state는 날짜/수금일/회차를 조합해서 계산해야 하는 경우에만 사용한다.
@@ -257,6 +299,11 @@ temporal_scope 예시:
 - {{"period": "this_week"}}
 - {{"period": "next_week"}}
 - {{"within_days": 3}}
+
+temporal_hint 예시:
+- "올해 하반기"
+- "연말까지"
+- "다음 달 말"
 
 filters 예시:
 - {{"contract_status": "진행중"}}

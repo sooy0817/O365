@@ -3,12 +3,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.messages import ToolMessage
+from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import create_react_agent
 
 from app.agent.domains.sales.execution_validator import SalesExecutionValidator
 from app.agent.domains.sales.semantic_intent_planner import SalesSemanticIntentPlanner
 from app.agent.domains.sales.sales_slot_extractor import SalesSlotExtractor
 from app.agent.domains.sales.clarification_builder import SalesClarificationBuilder
+from app.agent.domains.sales.clarification_option_providers import (
+    build_option_candidates,
+)
+from app.agent.domains.sales.requirement_context import build_requirement_context
+from app.agent.domains.sales.required_slot_engine import SalesRequiredSlotEngine
+from app.agent.domains.sales.slot_definitions import SLOT_DEFINITIONS
+from app.agent.domains.sales.temporal_interpreter import SalesTemporalInterpreter
 from app.agent.domains.sales.temporal_resolver import SalesTemporalResolver
 from app.agent.domains.sales.slot_aliases import (
     DATE_FIELD_BASIS_VALUES,
@@ -55,6 +63,14 @@ class SalesGraphState:
     final_response: dict[str, Any] | None = None
 
 
+@dataclass
+class SalesGraphInput:
+    user_message: str
+    thread_id: str
+    planning_context: dict[str, Any]
+    tools: list[object]
+
+
 class SalesGraphRunner:
     def __init__(
         self,
@@ -74,8 +90,14 @@ class SalesGraphRunner:
         self.intent_planner = SalesSemanticIntentPlanner(llm)
         self.slot_extractor = SalesSlotExtractor(llm)
         self.temporal_resolver = SalesTemporalResolver()
+        self.temporal_interpreter = SalesTemporalInterpreter(
+            llm,
+            resolver=self.temporal_resolver,
+        )
         self.clarification_builder = SalesClarificationBuilder(llm)
         self.execution_validator = SalesExecutionValidator()
+        self.required_slot_engine = SalesRequiredSlotEngine()
+        self.graph = self._build_graph()
 
     async def run(
         self,
@@ -85,31 +107,181 @@ class SalesGraphRunner:
         planning_context: dict[str, Any],
         tools: list[object],
     ) -> dict[str, Any]:
-        state = await self.ingest_context(
-            user_message=user_message,
-            thread_id=thread_id,
-            planning_context=planning_context,
-            tools=tools,
+        result = await self.graph.ainvoke(
+            SalesGraphInput(
+                user_message=user_message,
+                thread_id=thread_id,
+                planning_context=planning_context,
+                tools=tools,
+            )
         )
-        state = await self.understand_question(state)
-        state = await self.extract_sales_slots(state)
-        state = await self.resolve_temporal_scope(state)
-        state = await self.build_clarification_if_needed(state)
-        state = await self.map_semantic_intent(state)
-        state = await self.validate_execution_plan(state)
-        state = await self.plan_sales_query(state)
-        state = await self.merge_previous_scope(state)
-        early = await self.check_plan_result(state)
-        if early is not None:
-            return early
-        state = await self.select_execution_target(state)
-        state = await self.build_project_lookup_spec(state)
-        state = await self.build_query_spec(state)
-        state = await self.execute_plan(state)
-        state = await self.resolve_project_lookup_result(state)
-        state = await self.aggregate_result(state)
-        state = await self.build_response_message(state)
-        return await self.finalize_response(state)
+        if isinstance(result, SalesGraphState):
+            return result.final_response or self._fallback_text_response()
+        if isinstance(result, dict):
+            return result.get("final_response") or self._fallback_text_response()
+        return self._fallback_text_response()
+
+    def _build_graph(self):
+        builder = StateGraph(SalesGraphState, input_schema=SalesGraphInput)
+        builder.add_node("ingest_context", self.ingest_context)
+        builder.add_node("understand_question", self.understand_question)
+        builder.add_node("extract_sales_slots", self.extract_sales_slots)
+        builder.add_node("interpret_temporal_scope", self.interpret_temporal_scope)
+        builder.add_node("build_clarification_if_needed", self.build_clarification_if_needed)
+        builder.add_node("map_semantic_intent", self.map_semantic_intent)
+        builder.add_node("validate_execution_plan", self.validate_execution_plan)
+        builder.add_node("plan_sales_query", self.plan_sales_query)
+        builder.add_node("apply_required_slot_policy", self.apply_required_slot_policy)
+        builder.add_node("merge_previous_scope", self.merge_previous_scope)
+        builder.add_node("clarification_response", self.build_clarification_response)
+        builder.add_node("unsupported_response", self.build_unsupported_response)
+        builder.add_node("select_execution_target", self.select_execution_target)
+        builder.add_node("build_project_lookup_spec", self.build_project_lookup_spec)
+        builder.add_node("build_query_spec", self.build_query_spec)
+        builder.add_node("execute_project_lookup_node", self.execute_project_lookup_node)
+        builder.add_node("execute_query_engine_node", self.execute_query_engine_node)
+        builder.add_node("execute_summary_engine_node", self.execute_summary_engine_node)
+        builder.add_node("execute_group_engine_node", self.execute_group_engine_node)
+        builder.add_node("execute_direct_tool_node", self.execute_direct_tool_node)
+        builder.add_node("execute_react_fallback_node", self.execute_react_fallback_node)
+        builder.add_node("resolve_project_lookup_result", self.resolve_project_lookup_result)
+        builder.add_node("aggregate_result", self.aggregate_result)
+        builder.add_node("build_response_message", self.build_response_message)
+        builder.add_node("finalize_state_response", self.finalize_state_response)
+
+        builder.add_edge(START, "ingest_context")
+        builder.add_edge("ingest_context", "understand_question")
+        builder.add_edge("understand_question", "extract_sales_slots")
+        builder.add_edge("extract_sales_slots", "interpret_temporal_scope")
+        builder.add_edge("interpret_temporal_scope", "build_clarification_if_needed")
+        builder.add_edge("build_clarification_if_needed", "map_semantic_intent")
+        builder.add_edge("map_semantic_intent", "validate_execution_plan")
+        builder.add_edge("validate_execution_plan", "plan_sales_query")
+        builder.add_edge("plan_sales_query", "apply_required_slot_policy")
+        builder.add_edge("apply_required_slot_policy", "merge_previous_scope")
+        builder.add_conditional_edges(
+            "merge_previous_scope",
+            self._route_plan_result,
+            {
+                "clarification": "clarification_response",
+                "unsupported": "unsupported_response",
+                "continue": "select_execution_target",
+            },
+        )
+
+        builder.add_edge("clarification_response", END)
+        builder.add_edge("unsupported_response", END)
+        builder.add_edge("select_execution_target", "build_project_lookup_spec")
+        builder.add_edge("build_project_lookup_spec", "build_query_spec")
+        builder.add_conditional_edges(
+            "build_query_spec",
+            self._route_execution_mode,
+            {
+                "direct_project_lookup": "execute_project_lookup_node",
+                "direct_query_engine": "execute_query_engine_node",
+                "direct_summary_engine": "execute_summary_engine_node",
+                "direct_group_engine": "execute_group_engine_node",
+                "direct_tool": "execute_direct_tool_node",
+                "react_agent_fallback": "execute_react_fallback_node",
+            },
+        )
+        builder.add_edge("execute_project_lookup_node", "resolve_project_lookup_result")
+        builder.add_edge("resolve_project_lookup_result", "aggregate_result")
+        builder.add_edge("execute_query_engine_node", "aggregate_result")
+        builder.add_edge("execute_summary_engine_node", "aggregate_result")
+        builder.add_edge("execute_group_engine_node", "aggregate_result")
+        builder.add_edge("execute_direct_tool_node", "aggregate_result")
+        builder.add_edge("execute_react_fallback_node", "aggregate_result")
+        builder.add_edge("aggregate_result", "build_response_message")
+        builder.add_edge("build_response_message", "finalize_state_response")
+        builder.add_edge("finalize_state_response", END)
+        return builder.compile()
+
+    def _route_plan_result(self, state: SalesGraphState) -> str:
+        decision = state.decision
+        if decision is not None and decision.status == SalesPlanStatus.NEEDS_CLARIFICATION:
+            return "clarification"
+        if decision is not None and decision.status == SalesPlanStatus.UNSUPPORTED:
+            return "unsupported"
+        return "continue"
+
+    def _route_execution_mode(self, state: SalesGraphState) -> str:
+        return state.execution_mode or "react_agent_fallback"
+
+    async def build_clarification_response(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-check-plan",
+            metadata={
+                "component": "sales-graph-branch",
+                "thread_id": state.thread_id,
+                "status": state.decision.status.value if state.decision else None,
+                "reason": state.decision.reason if state.decision else None,
+            },
+            tags=["sales", "graph"],
+        ) as trace:
+            if state.decision is None:
+                state.final_response = self._fallback_text_response()
+            else:
+                state.final_response = self._clarification_response(
+                    state.user_message,
+                    state.decision,
+                    expected_slot=(state.semantic_frame or {}).get("required_slot"),
+                    slot_metadata=(state.semantic_frame or {}).get("required_slot_metadata"),
+                )
+            trace.update(output=state.final_response)
+        return state
+
+    async def build_unsupported_response(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-check-plan",
+            metadata={
+                "component": "sales-graph-branch",
+                "thread_id": state.thread_id,
+                "status": state.decision.status.value if state.decision else None,
+                "reason": state.decision.reason if state.decision else None,
+            },
+            tags=["sales", "graph"],
+        ) as trace:
+            state.final_response = {
+                "success": False,
+                "payload": {
+                    "type": "text",
+                    "title": "?꾩옱 泥섎━?섍린 ?대젮???붿껌",
+                    "message": state.decision.reason if state.decision else None,
+                    "data": {},
+                },
+                "error": "unsupported_sales_request",
+            }
+            trace.update(output=state.final_response)
+        return state
+
+    async def execute_project_lookup_node(self, state: SalesGraphState) -> SalesGraphState:
+        state.raw_result = await self.execute_project_lookup(state)
+        return state
+
+    async def execute_query_engine_node(self, state: SalesGraphState) -> SalesGraphState:
+        state.raw_result = await self.execute_query_engine(state)
+        return state
+
+    async def execute_summary_engine_node(self, state: SalesGraphState) -> SalesGraphState:
+        state.raw_result = await self.execute_summary_engine(state)
+        return state
+
+    async def execute_group_engine_node(self, state: SalesGraphState) -> SalesGraphState:
+        state.raw_result = await self.execute_group_engine(state)
+        return state
+
+    async def execute_direct_tool_node(self, state: SalesGraphState) -> SalesGraphState:
+        state.raw_result = await self._execute_direct_tool(state)
+        return state
+
+    async def execute_react_fallback_node(self, state: SalesGraphState) -> SalesGraphState:
+        state.raw_result = await self._execute_react_agent(state)
+        return state
+
+    async def finalize_state_response(self, state: SalesGraphState) -> SalesGraphState:
+        state.final_response = await self.finalize_response(state)
+        return state
 
     async def validate_execution_plan(self, state: SalesGraphState) -> SalesGraphState:
         with trace_step(
@@ -133,14 +305,11 @@ class SalesGraphRunner:
             )
         return state
 
-    async def ingest_context(
-        self,
-        *,
-        user_message: str,
-        thread_id: str,
-        planning_context: dict[str, Any],
-        tools: list[object],
-    ) -> SalesGraphState:
+    async def ingest_context(self, graph_input: SalesGraphInput) -> SalesGraphState:
+        user_message = graph_input.user_message
+        thread_id = graph_input.thread_id
+        planning_context = graph_input.planning_context
+        tools = graph_input.tools
         with trace_step(
             name="sales-ingest-context",
             input_data={"message": user_message},
@@ -211,24 +380,40 @@ class SalesGraphRunner:
         return state
 
 
-    async def resolve_temporal_scope(self, state: SalesGraphState) -> SalesGraphState:
+    async def interpret_temporal_scope(self, state: SalesGraphState) -> SalesGraphState:
         slot_frame = dict(state.slot_frame or {})
         temporal_scope = dict(slot_frame.get("temporal_scope") or {})
+        temporal_hint = slot_frame.get("temporal_hint")
         with trace_step(
-            name="sales-resolve-temporal-scope",
-            input_data={"temporal_scope": temporal_scope},
+            name="sales-interpret-temporal-scope",
+            input_data={
+                "message": state.user_message,
+                "temporal_scope": temporal_scope,
+                "temporal_hint": temporal_hint,
+            },
             metadata={
-                "component": "sales-temporal-resolver",
+                "component": "sales-temporal-interpreter",
                 "thread_id": state.thread_id,
             },
-            tags=["sales", "temporal-resolver"],
+            tags=["sales", "temporal-interpreter"],
         ) as trace:
-            resolved = self.temporal_resolver.resolve(temporal_scope)
-            state.temporal_frame = {"temporal_scope": resolved}
+            interpreted = await self.temporal_interpreter.interpret(
+                user_message=state.user_message,
+                planning_context=state.planning_context,
+                temporal_scope=temporal_scope,
+                temporal_hint=(
+                    str(temporal_hint).strip() if temporal_hint not in (None, "") else None
+                ),
+            )
+            resolved = dict(interpreted.get("temporal_scope") or {})
+            state.temporal_frame = interpreted
             slot_frame["temporal_scope"] = resolved
             state.slot_frame = slot_frame
             trace.update(
                 output={
+                    "needs_clarification": interpreted.get("needs_clarification"),
+                    "confidence": interpreted.get("confidence"),
+                    "raw_expression": interpreted.get("raw_expression"),
                     "period": resolved.get("period"),
                     "date_from": resolved.get("date_from"),
                     "date_to": resolved.get("date_to"),
@@ -242,11 +427,25 @@ class SalesGraphRunner:
     async def build_clarification_if_needed(self, state: SalesGraphState) -> SalesGraphState:
         intent_frame = state.intent_frame or {}
         slot_frame = state.slot_frame or {}
+        temporal_frame = state.temporal_frame or {}
         temporal_scope = dict(
-            (state.temporal_frame or {}).get("temporal_scope")
+            temporal_frame.get("temporal_scope")
             or slot_frame.get("temporal_scope")
             or {}
         )
+
+        if temporal_frame.get("needs_clarification"):
+            state.semantic_frame = {
+                **intent_frame,
+                **slot_frame,
+                "intent": "clarification",
+                "temporal_scope": temporal_scope,
+                "clarification_question": temporal_frame.get("clarification_question")
+                or "어느 기간을 기준으로 볼까요?",
+                "clarification_options": [],
+                "ambiguities": ["temporal_scope"],
+            }
+            return state
 
         needs_clarification = (
             intent_frame.get("intent") == "clarification"
@@ -375,6 +574,92 @@ class SalesGraphRunner:
                 }
             )
 
+        return state
+
+    async def apply_required_slot_policy(self, state: SalesGraphState) -> SalesGraphState:
+        temporal_scope = dict(
+            (state.temporal_frame or {}).get("temporal_scope")
+            or (state.slot_frame or {}).get("temporal_scope")
+            or {}
+        )
+        requirement_context = build_requirement_context(
+            user_message=state.user_message,
+            intent_frame=state.intent_frame or {},
+            slot_frame=state.slot_frame or {},
+            temporal_scope=temporal_scope,
+            decision=state.decision,
+        )
+        policy_result = self.required_slot_engine.evaluate(requirement_context)
+
+        with trace_step(
+            name="sales-apply-required-slot-policy",
+            input_data={
+                "response_shape": requirement_context.response_shape,
+                "tool_name": requirement_context.tool_name,
+                "arguments": requirement_context.current_arguments,
+            },
+            metadata={
+                "component": "sales-required-slot-policy",
+                "thread_id": state.thread_id,
+                "decision_status": state.decision.status.value if state.decision else None,
+            },
+            tags=["sales", "required-slot-policy"],
+        ) as trace:
+            if policy_result is None or state.decision is None:
+                trace.update(output={"applied": False, "missing_information": []})
+                return state
+
+            slot_definition = SLOT_DEFINITIONS[policy_result.primary_slot]
+            option_candidates = build_option_candidates(
+                slot_definition.option_provider_key,
+                current_arguments=requirement_context.current_arguments,
+            )
+            clarification_question = await self.clarification_builder.build_required_slot_question(
+                user_message=state.user_message,
+                planning_context=state.planning_context,
+                expected_slot=policy_result.primary_slot,
+                missing_information=policy_result.missing_slots,
+                current_arguments=requirement_context.current_arguments,
+                slot_definition=slot_definition,
+                option_candidates=[
+                    option.model_dump()
+                    for option in option_candidates
+                ],
+            )
+
+            state.decision.status = SalesPlanStatus.NEEDS_CLARIFICATION
+            state.decision.missing_information = policy_result.missing_slots
+            state.decision.clarification_question = clarification_question.clarification_question
+            state.decision.clarification_options = [
+                option
+                if isinstance(option, ClarificationOption)
+                else ClarificationOption.model_validate(
+                    option.model_dump() if hasattr(option, "model_dump") else option
+                )
+                for option in option_candidates
+            ]
+            state.decision.allow_free_text = True
+            state.decision.reason = policy_result.reason
+            state.semantic_frame = {
+                **dict(state.semantic_frame or {}),
+                "required_slot": policy_result.primary_slot,
+                "required_slot_missing": list(policy_result.missing_slots),
+                "required_slot_metadata": {
+                    "name": slot_definition.name,
+                    "description": slot_definition.description,
+                    "examples": list(slot_definition.examples),
+                },
+            }
+
+            trace.update(
+                output={
+                    "applied": True,
+                    "primary_slot": policy_result.primary_slot,
+                    "missing_information": policy_result.missing_slots,
+                    "question": clarification_question.clarification_question,
+                    "option_count": len(option_candidates),
+                }
+            )
         return state
 
     async def check_plan_result(self, state: SalesGraphState) -> dict[str, Any] | None:
@@ -897,6 +1182,12 @@ class SalesGraphRunner:
     async def build_response_message(self, state: SalesGraphState) -> SalesGraphState:
         decision = state.decision
         response_message = self._response_message_for(state)
+        temporal_prefix = self._temporal_response_prefix(state)
+        if temporal_prefix:
+            response_message = self._prepend_temporal_prefix(
+                temporal_prefix,
+                response_message,
+            )
         with trace_step(
             name="sales-build-response-message",
             metadata={
@@ -1283,6 +1574,9 @@ class SalesGraphRunner:
     def _clarification_response(
         user_message: str,
         decision: SalesExecutionPlan,
+        *,
+        expected_slot: str | None = None,
+        slot_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return {
             "success": True,
@@ -1301,6 +1595,9 @@ class SalesGraphRunner:
                             for option in decision.clarification_options
                         ],
                         "allow_free_text": decision.allow_free_text,
+                        "expected_slot": expected_slot,
+                        "missing_information": decision.missing_information,
+                        "slot_metadata": slot_metadata or {},
                     },
                     "missing_information": decision.missing_information,
                     "confidence": decision.confidence,
@@ -1411,6 +1708,38 @@ class SalesGraphRunner:
             return "요청하신 사업 목록입니다."
 
         return None
+
+    @staticmethod
+    def _prepend_temporal_prefix(prefix: str | None, message: str | None) -> str | None:
+        if not prefix:
+            return message
+        if not message:
+            return prefix
+        return f"{prefix} {message}"
+
+    def _temporal_response_prefix(self, state: SalesGraphState) -> str | None:
+        temporal_scope = dict(
+            (state.temporal_frame or {}).get("temporal_scope")
+            or ((state.query_spec or {}).get("arguments") or {})
+        )
+        date_from = temporal_scope.get("date_from")
+        date_to = temporal_scope.get("date_to")
+        if not date_from and not date_to:
+            return None
+        range_text = self._temporal_range_text(date_from, date_to)
+        arguments = (state.query_spec or {}).get("arguments") or {}
+        date_field = arguments.get("date_field") or arguments.get("date_basis")
+        if date_field:
+            return f"{self._lookup_field_label(str(date_field))} 기준 {range_text} 기간입니다."
+        return f"{range_text} 기간입니다."
+
+    @staticmethod
+    def _temporal_range_text(date_from: str | None, date_to: str | None) -> str:
+        if date_from and date_to:
+            return f"{date_from}부터 {date_to}까지"
+        if date_from:
+            return f"{date_from}부터"
+        return f"{date_to}까지"
 
     @staticmethod
     def _coerce_tool_response(raw: Any) -> dict[str, Any]:

@@ -98,8 +98,14 @@ class PendingClarification(BaseModel):
     target_tool: str = Field(min_length=1)
     base_arguments: dict[str, Any] = Field(default_factory=dict)
     question: str = Field(min_length=1)
-    options: list[ClarificationOption] = Field(min_length=2)
+    options: list[ClarificationOption] = Field(default_factory=list)
     allow_free_text: bool = True
+    clarification_type: str | None = None
+    expected_slot: str | None = None
+    missing_information: list[str] = Field(default_factory=list)
+    slot_metadata: dict[str, Any] = Field(default_factory=dict)
+    confidence_meta: dict[str, Any] = Field(default_factory=dict)
+    route_candidates: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
     expires_at: datetime | None = None
     attempts: int = Field(default=0, ge=0)
@@ -112,12 +118,34 @@ class ClarificationDecision(str, Enum):
     NEW_REQUEST = "NEW_REQUEST"
 
 
+class ClarificationType(str, Enum):
+    ROUTE_DOMAIN = "route_domain"
+    EXECUTION_SLOT = "execution_slot"
+
+
 class ClarificationResolution(BaseModel):
     decision: ClarificationDecision
     selected_option_id: str | None = None
     arguments_patch: dict[str, Any] = Field(default_factory=dict)
     confidence: float = Field(ge=0.0, le=1.0)
     reason: str = Field(min_length=1)
+
+
+class DomainCandidateScore(BaseModel):
+    domain: AgentDomain
+    router_confidence: float = Field(ge=0.0, le=1.0)
+    validator_confidence: float = Field(ge=0.0, le=1.0)
+    combined_confidence: float = Field(ge=0.0, le=1.0)
+    reason: str = Field(min_length=1)
+
+
+class RouteAssessment(BaseModel):
+    selected_domain: AgentDomain | None = None
+    candidates: list[DomainCandidateScore] = Field(default_factory=list)
+    ambiguity_level: str = "low"
+    needs_clarification: bool = False
+    clarification_reason: str | None = None
+    confidence_margin: float = 0.0
 
 
 class AgentContext(BaseModel):
