@@ -10,7 +10,7 @@ from app.agent.contracts import (
     ClarificationResolution,
     PendingClarification,
 )
-from app.observability.langfuse_tracing import get_langchain_config
+from app.observability.langfuse_tracing import get_langchain_config, trace_step
 
 load_dotenv()
 
@@ -83,39 +83,87 @@ class ClarificationResolver:
             reason="사용자 답변에 선택지 의미가 포함되어 있음",
         )
 
+    @staticmethod
+    def _trace_meta(pending: PendingClarification) -> dict[str, Any]:
+        return {
+            "component": "clarification-resolver",
+            "domain": pending.domain.value,
+            "clarification_id": pending.clarification_id,
+            "clarification_type": pending.clarification_type,
+            "expected_slot": pending.expected_slot,
+            "target_tool": pending.target_tool,
+            "allow_free_text": pending.allow_free_text,
+            "option_count": len(pending.options),
+            "option_ids": [option.id for option in pending.options],
+            "option_labels": [option.label for option in pending.options],
+            "missing_information": pending.missing_information,
+            "confidence_meta": pending.confidence_meta,
+            "route_candidates": pending.route_candidates,
+        }
+
+    @staticmethod
+    def _resolution_meta(resolution: ClarificationResolution) -> dict[str, Any]:
+        return {
+            "decision": resolution.decision.value,
+            "selected_option_id": resolution.selected_option_id,
+            "confidence": resolution.confidence,
+            "reason": resolution.reason,
+            "arguments_patch": resolution.arguments_patch,
+        }
+
     async def resolve(
         self,
         user_message: str,
         pending: PendingClarification,
     ) -> ClarificationResolution:
-        exact = self._exact_match(user_message, pending)
-        if exact is not None:
-            return exact
+        with trace_step(
+            name="clarification-resolution",
+            input_data={"user_message": user_message},
+            metadata=self._trace_meta(pending),
+            tags=["clarification", "resolver"],
+        ) as trace:
+            exact = self._exact_match(user_message, pending)
+            if exact is not None:
+                trace.update(output=self._resolution_meta(exact))
+                return exact
 
-        try:
-            result = await self.classifier.ainvoke(
-                [
-                    ("system", build_clarification_prompt(pending)),
-                    ("user", user_message),
-                ],
-                config=get_langchain_config(
-                    tags=["clarification"],
-                    metadata={
-                        "component": "clarification-resolver",
-                        "domain": pending.domain.value,
-                        "clarification_id": pending.clarification_id,
-                    },
-                ),
+            try:
+                result = await self.classifier.ainvoke(
+                    [
+                        ("system", build_clarification_prompt(pending)),
+                        ("user", user_message),
+                    ],
+                    config=get_langchain_config(
+                        tags=["clarification"],
+                        metadata=self._trace_meta(pending),
+                    ),
+                )
+                resolution = (
+                    result
+                    if isinstance(result, ClarificationResolution)
+                    else ClarificationResolution.model_validate(result)
+                )
+                trace.update(output=self._resolution_meta(resolution))
+                return resolution
+            except Exception as error:
+                print("[Clarification Resolver LLM Error]", repr(error))
+                trace.update(
+                    metadata={"llm_error": type(error).__name__},
+                    level="WARNING",
+                )
+
+            soft = self._soft_match(user_message, pending)
+            if soft is not None:
+                trace.update(output=self._resolution_meta(soft))
+                return soft
+
+            resolution = ClarificationResolution(
+                decision=ClarificationDecision.REASK,
+                confidence=0.0,
+                reason="Unable to determine a clarification answer confidently.",
             )
-            if isinstance(result, ClarificationResolution):
-                return result
-            return ClarificationResolution.model_validate(result)
-        except Exception as error:
-            print("[Clarification Resolver LLM Error]", repr(error))
-
-        soft = self._soft_match(user_message, pending)
-        if soft is not None:
-            return soft
+            trace.update(output=self._resolution_meta(resolution))
+            return resolution
 
         return ClarificationResolution(
             decision=ClarificationDecision.REASK,

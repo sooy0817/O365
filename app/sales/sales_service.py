@@ -936,6 +936,11 @@ class SalesService:
                 score = max(score, 0.9 + min(len(query) / max(len(normalized_name), 1), 1) * 0.09)
             scored.append((score, project))
 
+        score_by_id = {
+            id(project): round(score, 4)
+            for score, project in scored
+        }
+
         if len(exact) == 1:
             return {
                 "status": "matched",
@@ -947,13 +952,22 @@ class SalesService:
             }
 
         if len(partial) == 1:
+            project = partial[0]
             return {
-                "status": "matched",
+                "status": "ambiguous",
                 "match_type": "unique_partial",
                 "query": project_name,
                 "requested_fields": requested_fields,
-                "project": partial[0],
-                "candidates": [],
+                "project": None,
+                "candidates": [
+                    {
+                        "project_id": project.get("project_id"),
+                        "project_name": project.get("project_name"),
+                        "customer_name": project.get("customer_name"),
+                        "owner_name": project.get("owner_name"),
+                        "score": score_by_id.get(id(project), 0.0),
+                    }
+                ],
             }
 
         pool = exact or partial
@@ -964,10 +978,6 @@ class SalesService:
                 for score, project in sorted(scored, key=lambda item: item[0], reverse=True)
                 if score >= fuzzy_threshold
             ]
-        score_by_id = {
-            id(project): round(score, 4)
-            for score, project in scored
-        }
         candidates = [
             {
                 "project_id": project.get("project_id"),

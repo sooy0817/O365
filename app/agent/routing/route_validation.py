@@ -114,6 +114,8 @@ class RouteValidator:
     def _candidate_domains(router_domain: AgentDomain) -> list[AgentDomain]:
         if router_domain in {AgentDomain.SALES, AgentDomain.LISTS}:
             return [AgentDomain.SALES, AgentDomain.LISTS]
+        if router_domain == AgentDomain.GENERAL:
+            return [AgentDomain.SALES, AgentDomain.LISTS]
         return [router_domain]
 
     @staticmethod

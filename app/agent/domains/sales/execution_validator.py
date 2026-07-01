@@ -281,7 +281,13 @@ class SalesExecutionValidator:
             )
 
         if not requested_fields:
-            requested_fields = DEFAULT_PROJECT_DETAIL_FIELDS
+            return self._needs_clarification(
+                plan,
+                missing_information=["requested_fields"],
+                question="어떤 정보를 자세히 보고 싶은지 알려주세요.",
+                reason="사업 상세 조회에는 확인할 정보 항목이 필요합니다.",
+                arguments=arguments,
+            )
 
         arguments["requested_fields"] = requested_fields
         

@@ -252,6 +252,9 @@ class O365Orchestrator:
                 return response
 
             if pending_clarification is not None:
+                clarification_trace_meta = self._clarification_trace_meta(
+                    pending_clarification
+                )
                 try:
                     resolution = await self._resolve_clarification(
                         user_message=user_message,
@@ -262,7 +265,10 @@ class O365Orchestrator:
                     response = self._clarification_unavailable_response()
                     trace.update(
                         output=self._trace_output(response),
-                        metadata={"clarification_error": type(error).__name__},
+                        metadata={
+                            "clarification_error": type(error).__name__,
+                            **clarification_trace_meta,
+                        },
                         level="WARNING",
                     )
                     return response
@@ -270,7 +276,13 @@ class O365Orchestrator:
                 if resolution.decision == ClarificationDecision.CANCEL:
                     self.pending_clarifications.cancel(conversation_key)
                     response = self._cancelled_clarification_response()
-                    trace.update(output=self._trace_output(response))
+                    trace.update(
+                        output=self._trace_output(response),
+                        metadata={
+                            **clarification_trace_meta,
+                            **self._clarification_resolution_trace_meta(resolution),
+                        },
+                    )
                     return response
 
                 if resolution.decision == ClarificationDecision.REASK:
@@ -278,14 +290,28 @@ class O365Orchestrator:
                         pending_clarification,
                         message="선택을 정확히 이해하지 못했습니다. 아래 항목 중 하나를 선택하거나 원하는 내용을 조금 더 자세히 알려주세요.",
                     )
-                    trace.update(output=self._trace_output(response))
+                    trace.update(
+                        output=self._trace_output(response),
+                        metadata={
+                            **clarification_trace_meta,
+                            **self._clarification_resolution_trace_meta(resolution),
+                            "clarification_reask": True,
+                        },
+                    )
                     return response
 
                 if resolution.decision == ClarificationDecision.RESOLVED:
                     claimed = self.pending_clarifications.claim(conversation_key)
                     if claimed is None:
                         response = self._expired_clarification_response()
-                        trace.update(output=self._trace_output(response))
+                        trace.update(
+                            output=self._trace_output(response),
+                            metadata={
+                                **clarification_trace_meta,
+                                **self._clarification_resolution_trace_meta(resolution),
+                                "clarification_claimed": False,
+                            },
+                        )
                         return response
 
                     selected = next(
@@ -318,7 +344,17 @@ class O365Orchestrator:
                                 claimed,
                                 message="어느 종류의 목록인지 조금만 더 구체적으로 말씀해 주세요.",
                             )
-                            trace.update(output=self._trace_output(response))
+                            trace.update(
+                                output=self._trace_output(response),
+                                metadata={
+                                    **self._clarification_trace_meta(claimed),
+                                    **self._clarification_resolution_trace_meta(
+                                        resolution
+                                    ),
+                                    "clarification_reask": True,
+                                    "route_domain_unresolved": True,
+                                },
+                            )
                             return response
                         self.active_domains[conversation_key] = selected_domain
                         agent = self.domain_agents.get(selected_domain)
@@ -341,7 +377,18 @@ class O365Orchestrator:
                                 response=response,
                                 domain=selected_domain,
                             )
-                        trace.update(output=self._trace_output(response))
+                        trace.update(
+                            output=self._trace_output(response),
+                            metadata={
+                                **self._clarification_trace_meta(claimed),
+                                **self._clarification_resolution_trace_meta(
+                                    resolution,
+                                    selected=selected,
+                                ),
+                                "clarification_claimed": True,
+                                "resolved_domain": selected_domain.value,
+                            },
+                        )
                         return response
                     if (
                         claimed.domain == AgentDomain.SALES
@@ -390,8 +437,11 @@ class O365Orchestrator:
                                 "thread_id": conversation_key,
                                 "domain": claimed.domain.value,
                                 "target_tool": claimed.target_tool,
-                                "selected_option_id": resolution.selected_option_id,
-                                "selected_label": selected.label if selected else None,
+                                **self._clarification_trace_meta(claimed),
+                                **self._clarification_resolution_trace_meta(
+                                    resolution,
+                                    selected=selected,
+                                ),
                                 "argument_keys": sorted(arguments.keys()),
                                 "arguments": arguments,
                                 "execution_path": (
@@ -440,7 +490,17 @@ class O365Orchestrator:
                             response=response,
                             domain=claimed.domain,
                         )
-                    trace.update(output=self._trace_output(response))
+                    trace.update(
+                        output=self._trace_output(response),
+                        metadata={
+                            **self._clarification_trace_meta(claimed),
+                            **self._clarification_resolution_trace_meta(
+                                resolution,
+                                selected=selected,
+                            ),
+                            "clarification_claimed": True,
+                        },
+                    )
                     return response
 
                 if resolution.decision == ClarificationDecision.NEW_REQUEST:
@@ -505,6 +565,7 @@ class O365Orchestrator:
                         "route_validation_clarification": True,
                         "route_ambiguity_level": route_assessment.ambiguity_level,
                         "route_confidence_margin": route_assessment.confidence_margin,
+                        **self._trace_response_metadata(response),
                     },
                 )
                 return response
@@ -543,7 +604,10 @@ class O365Orchestrator:
             else:
                 response = self._unsupported_domain_response(final_domain)
 
-            trace.update(output=self._trace_output(response))
+            trace.update(
+                output=self._trace_output(response),
+                metadata=self._trace_response_metadata(response),
+            )
             return response
 
     def _capture_pending_action(
@@ -823,10 +887,79 @@ class O365Orchestrator:
                 "response_type": type(response).__name__,
             }
 
-        return {
+        output = {
             "success": response.get("success"),
             "payload_type": payload.get("type"),
             "has_error": bool(response.get("error")),
+        }
+        if payload.get("type") == "clarification_required":
+            data = payload.get("data")
+            if isinstance(data, dict):
+                options = data.get("options")
+                if isinstance(options, list):
+                    output["clarification_option_count"] = len(options)
+                    output["clarification_option_labels"] = [
+                        option.get("label")
+                        for option in options
+                        if isinstance(option, dict) and option.get("label")
+                    ]
+                output["clarification_type"] = data.get("clarification_type")
+                output["expected_slot"] = data.get("expected_slot")
+                confidence_meta = data.get("confidence_meta")
+                if isinstance(confidence_meta, dict):
+                    project_reference = confidence_meta.get("project_reference")
+                    if isinstance(project_reference, dict):
+                        output["project_reference_mode"] = project_reference.get(
+                            "reference_mode"
+                        )
+                        output["project_reference_phrase"] = project_reference.get(
+                            "raw_project_phrase"
+                        )
+        return output
+
+    @staticmethod
+    def _trace_response_metadata(response: Any) -> dict[str, Any]:
+        if not isinstance(response, dict):
+            return {}
+        payload = response.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") != "clarification_required":
+            return {}
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return {}
+        options = data.get("options")
+        option_ids: list[str] = []
+        option_labels: list[str] = []
+        if isinstance(options, list):
+            for option in options:
+                if not isinstance(option, dict):
+                    continue
+                option_id = option.get("id")
+                option_label = option.get("label")
+                if option_id:
+                    option_ids.append(str(option_id))
+                if option_label:
+                    option_labels.append(str(option_label))
+        return {
+            "response_clarification_type": data.get("clarification_type"),
+            "response_expected_slot": data.get("expected_slot"),
+            "response_allow_free_text": data.get("allow_free_text"),
+            "response_missing_information": data.get("missing_information"),
+            "response_option_count": len(option_ids),
+            "response_option_ids": option_ids,
+            "response_option_labels": option_labels,
+            "response_confidence_meta": data.get("confidence_meta"),
+            "response_route_candidates": data.get("route_candidates"),
+            "response_project_reference": (
+                data.get("confidence_meta", {}).get("project_reference")
+                if isinstance(data.get("confidence_meta"), dict)
+                else None
+            ),
+            "response_project_resolver": (
+                data.get("confidence_meta", {}).get("resolver")
+                if isinstance(data.get("confidence_meta"), dict)
+                else None
+            ),
         }
 
     def _capture_calendar_pending_action(
@@ -909,6 +1042,62 @@ class O365Orchestrator:
             return max(30, int(os.getenv("CLARIFICATION_TTL_SECONDS", "600")))
         except ValueError:
             return 600
+
+    @staticmethod
+    def _clarification_trace_meta(
+        pending: PendingClarification,
+    ) -> dict[str, Any]:
+        return {
+            "clarification_id": pending.clarification_id,
+            "clarification_domain": pending.domain.value,
+            "clarification_type": pending.clarification_type,
+            "clarification_target_tool": pending.target_tool,
+            "clarification_expected_slot": pending.expected_slot,
+            "clarification_missing_information": pending.missing_information,
+            "clarification_allow_free_text": pending.allow_free_text,
+            "clarification_option_count": len(pending.options),
+            "clarification_option_ids": [option.id for option in pending.options],
+            "clarification_option_labels": [
+                option.label for option in pending.options
+            ],
+            "clarification_route_candidate_count": len(pending.route_candidates),
+            "clarification_route_candidates": pending.route_candidates,
+            "clarification_confidence_meta": pending.confidence_meta,
+            "clarification_slot_metadata": pending.slot_metadata,
+            "clarification_attempts": pending.attempts,
+        }
+
+    @staticmethod
+    def _clarification_resolution_trace_meta(
+        resolution: Any,
+        selected: ClarificationOption | None = None,
+    ) -> dict[str, Any]:
+        metadata = {
+            "clarification_resolution_decision": getattr(
+                getattr(resolution, "decision", None),
+                "value",
+                getattr(resolution, "decision", None),
+            ),
+            "clarification_resolution_confidence": getattr(
+                resolution,
+                "confidence",
+                None,
+            ),
+            "clarification_resolution_reason": getattr(resolution, "reason", None),
+            "clarification_selected_option_id": getattr(
+                resolution,
+                "selected_option_id",
+                None,
+            ),
+            "clarification_arguments_patch": getattr(
+                resolution,
+                "arguments_patch",
+                {},
+            ),
+        }
+        if selected is not None:
+            metadata["clarification_selected_option_label"] = selected.label
+        return metadata
 
     @staticmethod
     def _pending_clarification_response(

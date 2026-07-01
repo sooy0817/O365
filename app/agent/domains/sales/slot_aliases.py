@@ -108,6 +108,8 @@ REQUESTED_FIELD_ALIASES: tuple[FieldAlias, ...] = (
     ),
 )
 
+REQUESTED_FIELD_VALUES = frozenset(item.field for item in REQUESTED_FIELD_ALIASES)
+
 
 def normalize_text(text: str) -> str:
     return "".join(str(text).split())

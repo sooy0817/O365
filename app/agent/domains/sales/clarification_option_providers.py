@@ -1,6 +1,7 @@
 from typing import Any
 
 from app.agent.contracts import ClarificationOption
+from app.agent.domains.sales.slot_aliases import REQUESTED_FIELD_ALIASES
 
 
 def build_temporal_shortcuts(_: dict[str, Any]) -> list[ClarificationOption]:
@@ -26,7 +27,9 @@ def build_temporal_shortcuts(_: dict[str, Any]) -> list[ClarificationOption]:
     ]
 
 
-def build_collection_timing_shortcuts(current_arguments: dict[str, Any]) -> list[ClarificationOption]:
+def build_collection_timing_shortcuts(
+    current_arguments: dict[str, Any],
+) -> list[ClarificationOption]:
     base_patch = {
         key: value
         for key, value in current_arguments.items()
@@ -77,7 +80,9 @@ def build_group_by_shortcuts(_: dict[str, Any]) -> list[ClarificationOption]:
     ]
 
 
-def build_group_date_field_shortcuts(current_arguments: dict[str, Any]) -> list[ClarificationOption]:
+def build_group_date_field_shortcuts(
+    current_arguments: dict[str, Any],
+) -> list[ClarificationOption]:
     base_patch = {
         key: value
         for key, value in current_arguments.items()
@@ -88,19 +93,19 @@ def build_group_date_field_shortcuts(current_arguments: dict[str, Any]) -> list[
         ClarificationOption(
             id="bid_due_date",
             label="입찰 마감일",
-            description="입찰 마감일 기준으로 날짜별 묶음을 만듭니다.",
+            description="입찰 마감일 기준으로 날짜별로 묶습니다.",
             arguments_patch={**base_patch, "group_date_field": "bid_due_date"},
         ),
         ClarificationOption(
             id="contract_due_date",
             label="계약 예정일",
-            description="계약 예정일 기준으로 날짜별 묶음을 만듭니다.",
+            description="계약 예정일 기준으로 날짜별로 묶습니다.",
             arguments_patch={**base_patch, "group_date_field": "contract_due_date"},
         ),
         ClarificationOption(
             id="project_end_date",
             label="프로젝트 종료일",
-            description="프로젝트 종료일 기준으로 날짜별 묶음을 만듭니다.",
+            description="프로젝트 종료일 기준으로 날짜별로 묶습니다.",
             arguments_patch={**base_patch, "group_date_field": "project_end_date"},
         ),
     ]
@@ -109,23 +114,12 @@ def build_group_date_field_shortcuts(current_arguments: dict[str, Any]) -> list[
 def build_requested_field_shortcuts(_: dict[str, Any]) -> list[ClarificationOption]:
     return [
         ClarificationOption(
-            id="business_amount",
-            label="사업금액",
-            description="사업의 금액 정보를 조회합니다.",
-            arguments_patch={"requested_fields": ["business_amount"]},
-        ),
-        ClarificationOption(
-            id="owner_name",
-            label="담당자",
-            description="사업 담당자 정보를 조회합니다.",
-            arguments_patch={"requested_fields": ["owner_name"]},
-        ),
-        ClarificationOption(
-            id="contract_due_date",
-            label="계약예정일",
-            description="사업의 계약 예정일을 조회합니다.",
-            arguments_patch={"requested_fields": ["contract_due_date"]},
-        ),
+            id=item.field,
+            label=item.label,
+            description=f"{item.label} 정보를 조회합니다.",
+            arguments_patch={"requested_fields": [item.field]},
+        )
+        for item in REQUESTED_FIELD_ALIASES
     ]
 
 

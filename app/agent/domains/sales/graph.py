@@ -15,11 +15,15 @@ from app.agent.domains.sales.clarification_option_providers import (
 )
 from app.agent.domains.sales.requirement_context import build_requirement_context
 from app.agent.domains.sales.required_slot_engine import SalesRequiredSlotEngine
+from app.agent.domains.sales.project_reference_interpreter import (
+    SalesProjectReferenceInterpreter,
+)
 from app.agent.domains.sales.slot_definitions import SLOT_DEFINITIONS
 from app.agent.domains.sales.temporal_interpreter import SalesTemporalInterpreter
 from app.agent.domains.sales.temporal_resolver import SalesTemporalResolver
 from app.agent.domains.sales.slot_aliases import (
     DATE_FIELD_BASIS_VALUES,
+    REQUESTED_FIELD_VALUES,
     normalize_requested_field,
     normalize_requested_fields,
 )
@@ -49,6 +53,7 @@ class SalesGraphState:
     semantic_frame: dict[str, Any] = field(default_factory=dict)
     intent_frame: dict[str, Any] = field(default_factory=dict)
     slot_frame: dict[str, Any] = field(default_factory=dict)
+    project_reference_frame: dict[str, Any] = field(default_factory=dict)
     temporal_frame: dict[str, Any] = field(default_factory=dict)
     decision: SalesExecutionPlan | None = None
     selected_tools: list[object] = field(default_factory=list)
@@ -89,6 +94,7 @@ class SalesGraphRunner:
         self.last_query_context: dict[str, Any] | None = None
         self.intent_planner = SalesSemanticIntentPlanner(llm)
         self.slot_extractor = SalesSlotExtractor(llm)
+        self.project_reference_interpreter = SalesProjectReferenceInterpreter(llm)
         self.temporal_resolver = SalesTemporalResolver()
         self.temporal_interpreter = SalesTemporalInterpreter(
             llm,
@@ -126,9 +132,12 @@ class SalesGraphRunner:
         builder.add_node("ingest_context", self.ingest_context)
         builder.add_node("understand_question", self.understand_question)
         builder.add_node("extract_sales_slots", self.extract_sales_slots)
+        builder.add_node("detect_project_reference", self.detect_project_reference)
         builder.add_node("interpret_temporal_scope", self.interpret_temporal_scope)
         builder.add_node("build_clarification_if_needed", self.build_clarification_if_needed)
         builder.add_node("map_semantic_intent", self.map_semantic_intent)
+        builder.add_node("resolve_project_reference", self.resolve_project_reference)
+        builder.add_node("validate_project_reference", self.validate_project_reference)
         builder.add_node("validate_execution_plan", self.validate_execution_plan)
         builder.add_node("plan_sales_query", self.plan_sales_query)
         builder.add_node("apply_required_slot_policy", self.apply_required_slot_policy)
@@ -152,10 +161,13 @@ class SalesGraphRunner:
         builder.add_edge(START, "ingest_context")
         builder.add_edge("ingest_context", "understand_question")
         builder.add_edge("understand_question", "extract_sales_slots")
-        builder.add_edge("extract_sales_slots", "interpret_temporal_scope")
+        builder.add_edge("extract_sales_slots", "detect_project_reference")
+        builder.add_edge("detect_project_reference", "interpret_temporal_scope")
         builder.add_edge("interpret_temporal_scope", "build_clarification_if_needed")
         builder.add_edge("build_clarification_if_needed", "map_semantic_intent")
-        builder.add_edge("map_semantic_intent", "validate_execution_plan")
+        builder.add_edge("map_semantic_intent", "resolve_project_reference")
+        builder.add_edge("resolve_project_reference", "validate_project_reference")
+        builder.add_edge("validate_project_reference", "validate_execution_plan")
         builder.add_edge("validate_execution_plan", "plan_sales_query")
         builder.add_edge("plan_sales_query", "apply_required_slot_policy")
         builder.add_edge("apply_required_slot_policy", "merge_previous_scope")
@@ -227,6 +239,7 @@ class SalesGraphRunner:
                     state.decision,
                     expected_slot=(state.semantic_frame or {}).get("required_slot"),
                     slot_metadata=(state.semantic_frame or {}).get("required_slot_metadata"),
+                    confidence_meta=(state.semantic_frame or {}).get("confidence_meta"),
                 )
             trace.update(output=state.final_response)
         return state
@@ -282,6 +295,199 @@ class SalesGraphRunner:
     async def finalize_state_response(self, state: SalesGraphState) -> SalesGraphState:
         state.final_response = await self.finalize_response(state)
         return state
+
+    async def resolve_project_reference(self, state: SalesGraphState) -> SalesGraphState:
+        frame = dict(state.project_reference_frame or {})
+        decision = state.decision
+        raw_phrase = str(
+            frame.get("raw_project_phrase")
+            or (state.slot_frame or {}).get("project_name_candidate")
+            or ""
+        ).strip()
+        reference_mode = frame.get("reference_mode")
+        should_resolve = bool(
+            decision
+            and decision.intent == SalesExecutionIntent.PROJECT_LOOKUP
+            and raw_phrase
+            and reference_mode in {"exact_project", "candidate_project"}
+        )
+        with trace_step(
+            name="sales-resolve-project-reference",
+            input_data={
+                "raw_project_phrase": raw_phrase,
+                "reference_mode": reference_mode,
+            },
+            metadata={
+                "component": "sales-project-reference-resolver",
+                "thread_id": state.thread_id,
+                "should_resolve": should_resolve,
+                "reference_confidence": frame.get("confidence"),
+            },
+            tags=["sales", "project-reference", "entity-resolution"],
+        ) as trace:
+            if not should_resolve:
+                trace.update(output={"resolved": False})
+                return state
+
+            tool = self._find_selected_tool(state, "resolve_sales_project") or next(
+                (tool for tool in state.tools if getattr(tool, "name", None) == "resolve_sales_project"),
+                None,
+            )
+            if tool is None:
+                trace.update(output={"resolved": False, "reason": "resolver_tool_missing"})
+                return state
+
+            lookup_arguments = {
+                "project_name": raw_phrase,
+                "requested_fields": list((decision.arguments or {}).get("requested_fields") or []),
+                "project_id": (decision.arguments or {}).get("project_id"),
+                "candidate_limit": 5,
+            }
+            resolved = self._coerce_tool_response(await tool.ainvoke(lookup_arguments))
+            frame["resolver_result"] = resolved
+            state.project_reference_frame = frame
+            trace.update(
+                output={
+                    "resolved": True,
+                    "status": resolved.get("status"),
+                    "match_type": resolved.get("match_type"),
+                    "candidate_count": len(resolved.get("candidates") or []),
+                    "candidates": resolved.get("candidates") or [],
+                }
+            )
+            return state
+
+    async def validate_project_reference(self, state: SalesGraphState) -> SalesGraphState:
+        decision = state.decision
+        frame = dict(state.project_reference_frame or {})
+        if decision is None:
+            return state
+
+        reference_mode = frame.get("reference_mode")
+        raw_phrase = str(
+            frame.get("raw_project_phrase")
+            or (state.slot_frame or {}).get("project_name_candidate")
+            or ""
+        ).strip()
+        resolver_result = dict(frame.get("resolver_result") or {})
+        with trace_step(
+            name="sales-validate-project-reference",
+            input_data={
+                "reference_mode": reference_mode,
+                "raw_project_phrase": raw_phrase,
+                "resolver_result": resolver_result,
+            },
+            metadata={
+                "component": "sales-project-reference-validator",
+                "thread_id": state.thread_id,
+                "intent": decision.intent.value if decision.intent else None,
+                "response_mode": decision.response_mode.value if decision.response_mode else None,
+                "reference_confidence": frame.get("confidence"),
+            },
+            tags=["sales", "project-reference", "validation"],
+        ) as trace:
+            if decision.intent == SalesExecutionIntent.PROJECT_LOOKUP and not raw_phrase:
+                trace.update(output={"validated": False, "reason": "missing_phrase"})
+                return state
+
+            if decision.intent == SalesExecutionIntent.PROJECT_LIST and reference_mode == "related_projects" and raw_phrase:
+                arguments = dict(decision.arguments or {})
+                if not arguments.get("keyword"):
+                    arguments["keyword"] = raw_phrase
+                    decision.arguments = arguments
+                    state.decision = decision
+                trace.update(
+                    output={
+                        "validated": True,
+                        "applied_keyword": arguments.get("keyword"),
+                        "reference_reason": frame.get("reason"),
+                    }
+                )
+                return state
+
+            if decision.intent != SalesExecutionIntent.PROJECT_LOOKUP:
+                trace.update(output={"validated": True, "skipped": True})
+                return state
+
+            if reference_mode == "related_projects":
+                await self._set_project_reference_clarification(
+                    state,
+                    missing_information=["project_reference_mode"],
+                    reason="특정 사업 1건인지 관련 사업 목록인지 확인이 필요합니다.",
+                    option_candidates=[
+                        ClarificationOption(
+                            id="single_project",
+                            label="특정 사업 하나",
+                            description="정확히 하나의 사업 상세를 보고 싶습니다.",
+                            arguments_patch={},
+                        ),
+                        ClarificationOption(
+                            id="related_projects",
+                            label="관련 사업 목록",
+                            description="관련된 사업들을 목록으로 보고 싶습니다.",
+                            arguments_patch={"keyword": raw_phrase},
+                        ),
+                    ],
+                    expected_slot="project_reference_mode",
+                    slot_metadata={
+                        "name": "project_reference_mode",
+                        "description": "특정 사업 하나인지 관련 사업 목록인지",
+                        "examples": ["특정 사업 하나", "관련 사업 목록"],
+                    },
+                )
+                trace.update(output={"validated": False, "reason": "related_projects_requires_confirmation"})
+                return state
+
+            status = resolver_result.get("status")
+            match_type = resolver_result.get("match_type")
+            if status == "matched" and match_type in {"exact", "project_id"} and isinstance(resolver_result.get("project"), dict):
+                project = dict(resolver_result["project"])
+                arguments = dict(decision.arguments or {})
+                arguments["project_id"] = project.get("project_id")
+                arguments["project_name"] = project.get("project_name") or raw_phrase
+                decision.arguments = arguments
+                state.decision = decision
+                trace.update(
+                    output={
+                        "validated": True,
+                        "matched_project_id": project.get("project_id"),
+                        "match_type": match_type,
+                    }
+                )
+                return state
+
+            candidates = resolver_result.get("candidates") or []
+            if status == "ambiguous" and candidates:
+                await self._set_project_reference_clarification(
+                    state,
+                    missing_information=["project_name"],
+                    reason="사업명 해석 또는 데이터 매칭 확신도가 낮아 후보 확인이 필요합니다.",
+                    option_candidates=self._project_candidate_options(candidates),
+                    expected_slot="project_identifier",
+                    slot_metadata={
+                        "name": "project_identifier",
+                        "description": "조회할 사업 식별자",
+                        "examples": [str(candidate.get("project_name") or "") for candidate in candidates[:3]],
+                    },
+                )
+                trace.update(
+                    output={
+                        "validated": False,
+                        "reason": "ambiguous_candidate_match",
+                        "candidate_scores": candidates,
+                    }
+                )
+                return state
+
+            trace.update(
+                output={
+                    "validated": status == "matched",
+                    "status": status,
+                    "match_type": match_type,
+                    "candidate_scores": candidates,
+                }
+            )
+            return state
 
     async def validate_execution_plan(self, state: SalesGraphState) -> SalesGraphState:
         with trace_step(
@@ -379,6 +585,30 @@ class SalesGraphRunner:
 
         return state
 
+    async def detect_project_reference(self, state: SalesGraphState) -> SalesGraphState:
+        slot_frame = dict(state.slot_frame or {})
+        with trace_step(
+            name="sales-detect-project-reference",
+            input_data={
+                "message": state.user_message,
+                "project_name_candidate": slot_frame.get("project_name_candidate"),
+                "requested_fields": slot_frame.get("requested_fields") or [],
+            },
+            metadata={
+                "component": "sales-project-reference-interpreter",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "project-reference"],
+        ) as trace:
+            interpreted = await self.project_reference_interpreter.interpret(
+                user_message=state.user_message,
+                planning_context=state.planning_context,
+                slot_frame=slot_frame,
+            )
+            state.project_reference_frame = interpreted
+            trace.update(output=interpreted)
+        return state
+
 
     async def interpret_temporal_scope(self, state: SalesGraphState) -> SalesGraphState:
         slot_frame = dict(state.slot_frame or {})
@@ -456,6 +686,7 @@ class SalesGraphRunner:
             state.semantic_frame = {
                 **intent_frame,
                 **slot_frame,
+                "project_reference": dict(state.project_reference_frame or {}),
                 "temporal_scope": temporal_scope,
                 "clarification_question": None,
                 "clarification_options": [],
@@ -490,6 +721,7 @@ class SalesGraphRunner:
             state.semantic_frame = {
                 **intent_frame,
                 **slot_frame,
+                "project_reference": dict(state.project_reference_frame or {}),
                 "temporal_scope": temporal_scope,
                 "clarification_question": clarification_plan.clarification_question,
                 "clarification_options": [
@@ -925,24 +1157,11 @@ class SalesGraphRunner:
                 project["highlight_fields"] = requested_fields
                 labels = [self._lookup_field_label(field) for field in requested_fields]
                 field_text = "과 ".join(labels) if labels else "상세 정보"
-                
-                # Debug logging
-                print(f"[DEBUG] requested_fields: {requested_fields}")
-                print(f"[DEBUG] project keys: {list(project.keys())}")
-                print(f"[DEBUG] bid_due_date in project: {'bid_due_date' in project}")
-                print(f"[DEBUG] bid_due_date value: {project.get('bid_due_date')}")
-                
                 answers = [
                     self._project_field_answer(project, field)
                     for field in requested_fields
                 ]
-                
-                print(f"[DEBUG] raw answers before filtering: {answers}")
-                
                 answers = [answer for answer in answers if answer is not None]
-                
-                print(f"[DEBUG] filtered answers: {answers}")
-                
                 answer = answers[0] if len(answers) == 1 else None
                 message = f"{project.get('project_name') or '해당 사업'}의 {field_text}은 다음과 같습니다."
                 if answer is not None:
@@ -1357,7 +1576,12 @@ class SalesGraphRunner:
 
         if intent == "project_field":
             project_name = str(frame.get("project_name_candidate") or "").strip()
-            requested_fields = list(frame.get("requested_fields") or [])
+            requested_fields = [
+                field
+                for field in normalize_requested_fields(list(frame.get("requested_fields") or []))
+                if field in REQUESTED_FIELD_VALUES
+            ]
+            requested_fields_confidence = frame.get("requested_fields_confidence")
             if not project_name or not requested_fields:
                 return SalesExecutionPlan(
                     status=SalesPlanStatus.NEEDS_CLARIFICATION,
@@ -1369,6 +1593,19 @@ class SalesGraphRunner:
                     reason="사업명 또는 조회 필드가 부족합니다.",
                     missing_information=["project_name", "requested_fields"],
                     clarification_question="어떤 사업의 어떤 정보를 조회할까요?",
+                )
+
+            if requested_fields_confidence is not None and float(requested_fields_confidence) < 0.75:
+                return SalesExecutionPlan(
+                    status=SalesPlanStatus.NEEDS_CLARIFICATION,
+                    tool_name=SalesToolName.PROJECT_LOOKUP,
+                    intent=SalesExecutionIntent.PROJECT_LOOKUP,
+                    response_mode=SalesResponseMode.DETAIL,
+                    arguments={"project_name": project_name},
+                    confidence=max(min(float(requested_fields_confidence), 1.0), 0.0),
+                    reason="요청한 상세 항목 해석 확신도가 낮아 추가 확인이 필요합니다.",
+                    missing_information=["requested_fields"],
+                    clarification_question="어떤 정보를 자세히 보고 싶은지 알려주세요.",
                 )
 
             return SalesExecutionPlan(
@@ -1487,6 +1724,100 @@ class SalesGraphRunner:
 
     
 
+    async def _set_project_reference_clarification(
+        self,
+        state: SalesGraphState,
+        *,
+        missing_information: list[str],
+        reason: str,
+        option_candidates: list[ClarificationOption],
+        expected_slot: str,
+        slot_metadata: dict[str, Any],
+    ) -> None:
+        decision = state.decision
+        if decision is None:
+            return
+        slot_definition = SLOT_DEFINITIONS.get(expected_slot)
+        if slot_definition is not None:
+            clarification_question = await self.clarification_builder.build_required_slot_question(
+                user_message=state.user_message,
+                planning_context=state.planning_context,
+                expected_slot=expected_slot,
+                missing_information=missing_information,
+                current_arguments=dict(decision.arguments or {}),
+                slot_definition=slot_definition,
+                option_candidates=[option.model_dump() for option in option_candidates],
+            )
+            question = clarification_question.clarification_question
+        else:
+            clarification_plan = await self.clarification_builder.build(
+                user_message=state.user_message,
+                planning_context=state.planning_context,
+                ambiguities=[],
+                current_arguments=dict(decision.arguments or {}),
+                missing_information=missing_information,
+                slot_metadata=slot_metadata,
+                option_candidates=[option.model_dump() for option in option_candidates],
+            )
+            question = clarification_plan.clarification_question
+
+        decision.status = SalesPlanStatus.NEEDS_CLARIFICATION
+        decision.reason = reason
+        decision.missing_information = list(missing_information)
+        decision.clarification_question = question
+        decision.clarification_options = option_candidates
+        decision.allow_free_text = True
+        state.decision = decision
+        state.semantic_frame = {
+            **dict(state.semantic_frame or {}),
+            "required_slot": expected_slot,
+            "required_slot_metadata": slot_metadata,
+            "confidence_meta": self._project_reference_confidence_meta(state),
+        }
+
+    @staticmethod
+    def _project_candidate_options(candidates: list[dict[str, Any]]) -> list[ClarificationOption]:
+        return [
+            ClarificationOption(
+                id=f"project_{index}",
+                label=str(candidate.get("project_name") or candidate.get("project_id") or f"후보 {index}"),
+                description=" / ".join(
+                    str(value)
+                    for value in (
+                        candidate.get("customer_name"),
+                        candidate.get("owner_name"),
+                        f"score={candidate.get('score')}",
+                    )
+                    if value not in (None, "", [])
+                ) or None,
+                arguments_patch={
+                    "project_id": candidate.get("project_id"),
+                    "project_name": candidate.get("project_name"),
+                },
+            )
+            for index, candidate in enumerate(candidates[:5], start=1)
+        ]
+
+    @staticmethod
+    def _project_reference_confidence_meta(state: SalesGraphState) -> dict[str, Any]:
+        frame = dict(state.project_reference_frame or {})
+        resolver_result = dict(frame.get("resolver_result") or {})
+        return {
+            "project_reference": {
+                "reference_mode": frame.get("reference_mode"),
+                "raw_project_phrase": frame.get("raw_project_phrase"),
+                "anchor_terms": list(frame.get("anchor_terms") or []),
+                "confidence": frame.get("confidence"),
+                "reason": frame.get("reason"),
+            },
+            "resolver": {
+                "status": resolver_result.get("status"),
+                "match_type": resolver_result.get("match_type"),
+                "query": resolver_result.get("query"),
+                "candidates": list(resolver_result.get("candidates") or []),
+            },
+        }
+
     def _find_selected_tool(self, state: SalesGraphState, tool_name: str) -> object | None:
         return next(
             (tool for tool in state.selected_tools if getattr(tool, "name", None) == tool_name),
@@ -1577,6 +1908,7 @@ class SalesGraphRunner:
         *,
         expected_slot: str | None = None,
         slot_metadata: dict[str, Any] | None = None,
+        confidence_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return {
             "success": True,
@@ -1598,6 +1930,7 @@ class SalesGraphRunner:
                         "expected_slot": expected_slot,
                         "missing_information": decision.missing_information,
                         "slot_metadata": slot_metadata or {},
+                        "confidence_meta": confidence_meta or {},
                     },
                     "missing_information": decision.missing_information,
                     "confidence": decision.confidence,
