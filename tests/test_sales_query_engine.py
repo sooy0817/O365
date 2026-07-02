@@ -252,6 +252,46 @@ def test_query_sales_projects_top_does_not_backfill_out_of_date_range():
     assert result["filters"]["date_to"] == "2026-07-01"
 
 
+def test_query_sales_projects_can_filter_by_date_and_sort_by_business_amount():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "LOW",
+            "project_name": "Low amount",
+            "proposal_due_date": "2026-07-06",
+            "business_amount": 100,
+        },
+        {
+            "project_id": "HIGH",
+            "project_name": "High amount",
+            "proposal_due_date": "2026-07-07",
+            "business_amount": 300,
+        },
+        {
+            "project_id": "OUT",
+            "project_name": "Out of range",
+            "proposal_due_date": "2026-07-20",
+            "business_amount": 999,
+        },
+    ]
+
+    result = service.query_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        date_field="proposal_due_date",
+        date_from="2026-07-06",
+        date_to="2026-07-12",
+        sort_field="business_amount",
+        sort_direction="desc",
+        top=10,
+    )
+
+    assert [project["project_id"] for project in result["projects"]] == ["HIGH", "LOW"]
+    assert result["sort_field"] == "business_amount"
+    assert result["filters"]["date_field"] == "proposal_due_date"
+
+
 def test_resolve_sales_project_exact_and_fuzzy_candidates():
     service = SalesService("test-token")
     service._projects = lambda *args, **kwargs: [

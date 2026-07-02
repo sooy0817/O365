@@ -11,140 +11,186 @@ from app.agent.domains.sales.execution_plan import (
 )
 
 
-def compact_text(text: str) -> str:
-    return "".join(str(text or "").split()).casefold()
+EMPTY_VALUES = (None, "", [])
 
 
-def has_any(text: str, keywords: tuple[str, ...]) -> bool:
-    normalized = compact_text(text)
-    return any(compact_text(keyword) in normalized for keyword in keywords)
+def _as_dict(value: Any) -> dict[str, Any]:
+    return dict(value or {}) if isinstance(value, dict) else {}
 
 
-GROUPING_SIGNALS = (
-    "담당자별",
-    "담당자 기준",
-    "담당자별로",
-    "부서별",
-    "부서 기준",
-    "부서별로",
-    "상태별",
-    "계약상태별",
-    "수금상태별",
-    "검수상태별",
-    "단계별",
-    "사업단계별",
-    "날짜별",
-    "일자별",
-    "고객사별",
-    "발주처별",
-    "기관별",
-    "산하기관별",
-    "묶어서",
-    "묶어줘",
-    "그룹",
-    "집계",
-    "분포",
-    "통계",
-)
-
-ROW_LEVEL_SIGNALS = (
-    "사업",
-    "건",
-    "목록",
-    "리스트",
-    "보여줘",
-    "알려줘",
-    "정리해줘",
-    "뽑아줘",
-    "나열",
-    "것들",
-)
-
-RANKING_SIGNALS = (
-    "큰순",
-    "큰순서",
-    "큰금액부터",
-    "금액큰순",
-    "금액높은순",
-    "높은순",
-    "많은순",
-    "규모순",
-    "매출규모순",
-    "금액순",
-    "상위",
-    "top",
-    "랭킹",
-    "순위",
-    "내림차순",
-)
-
-AMOUNT_SIGNALS = (
-    "사업금액",
-    "금액",
-    "매출",
-    "매출규모",
-    "계약금액",
-)
+def _as_list(value: Any) -> list[Any]:
+    if value in EMPTY_VALUES:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
 
 
-def has_grouping_signal(user_message: str, arguments: dict[str, Any] | None = None) -> bool:
-    if (arguments or {}).get("group_by") not in (None, "", []):
+def _has_value(value: Any) -> bool:
+    return value not in EMPTY_VALUES
+
+
+def _has_any_key(frame: dict[str, Any], keys: tuple[str, ...]) -> bool:
+    return any(_has_value(frame.get(key)) for key in keys)
+
+
+def _semantic_parts(frame: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    grouping_frame = _as_dict(frame.get("grouping_frame") or frame.get("grouping"))
+    aggregation_frame = _as_dict(
+        frame.get("aggregation_frame") or frame.get("aggregation")
+    )
+    ordering_frame = _as_dict(frame.get("ordering_frame") or frame.get("ordering"))
+    ranking_frame = _as_dict(frame.get("ranking_frame") or frame.get("ranking"))
+    subject_frame = _as_dict(frame.get("subject_frame") or frame.get("subject"))
+    operation_frame = _as_dict(frame.get("operation_frame") or frame.get("operation"))
+    event_frame = _as_dict(frame.get("event_frame") or frame.get("event"))
+
+    return {
+        "grouping": grouping_frame,
+        "aggregation": aggregation_frame,
+        "ordering": ordering_frame,
+        "ranking": ranking_frame,
+        "subject": subject_frame,
+        "operation": operation_frame,
+        "event": event_frame,
+    }
+
+
+def _grouping_requested(frame: dict[str, Any]) -> bool:
+    parts = _semantic_parts(frame)
+    grouping_frame = parts["grouping"]
+    aggregation_frame = parts["aggregation"]
+
+    if _has_any_key(grouping_frame, ("field", "fields", "dimension", "dimensions", "by")):
         return True
-    return has_any(user_message, GROUPING_SIGNALS)
+    if _has_any_key(aggregation_frame, ("function", "metric", "metrics", "measure")):
+        return True
+    if _has_value(frame.get("group_by")) or _has_value(frame.get("group_date_field")):
+        return True
+
+    aggregation = frame.get("aggregation")
+    if isinstance(aggregation, str) and aggregation.strip():
+        return True
+    metric = frame.get("metric")
+    return _has_value(metric) and frame.get("response_mode") in {
+        "summary",
+        "group_summary",
+    }
+
+
+def _row_collection_requested(frame: dict[str, Any]) -> bool:
+    parts = _semantic_parts(frame)
+    subject_frame = parts["subject"]
+    operation_frame = parts["operation"]
+    ordering_frame = parts["ordering"]
+    ranking_frame = parts["ranking"]
+    event_frame = parts["event"]
+
+    granularity = str(subject_frame.get("granularity") or "").strip().casefold()
+    operation_type = str(operation_frame.get("type") or "").strip().casefold()
+    entity = str(subject_frame.get("entity") or "").strip().casefold()
+
+    if granularity in {"row", "record", "item", "project"}:
+        return True
+    if operation_type in {"list", "rank", "sort", "filter"}:
+        return True
+    if entity in {"project", "projects"} and not _grouping_requested(frame):
+        return True
+    if _has_any_key(ordering_frame, ("field", "fields", "direction", "order")):
+        return not _grouping_requested(frame)
+    if _has_any_key(ranking_frame, ("sort_field", "rank_field", "sort_direction", "top")):
+        return not _grouping_requested(frame)
+    if _has_any_key(frame, ("sort_field", "sort_direction", "top")):
+        return not _grouping_requested(frame)
+    return _has_any_key(event_frame, ("event_type", "date_basis")) and not _grouping_requested(frame)
+
+
+def _ordering_values(frame: dict[str, Any]) -> dict[str, Any]:
+    parts = _semantic_parts(frame)
+    ordering_frame = parts["ordering"]
+    ranking_frame = parts["ranking"]
+
+    sort_field = (
+        ordering_frame.get("field")
+        or ordering_frame.get("sort_field")
+        or ranking_frame.get("sort_field")
+        or ranking_frame.get("rank_field")
+        or frame.get("sort_field")
+    )
+    sort_direction = (
+        ordering_frame.get("direction")
+        or ordering_frame.get("sort_direction")
+        or ranking_frame.get("sort_direction")
+        or frame.get("sort_direction")
+    )
+    top = ordering_frame.get("top") or ranking_frame.get("top") or frame.get("top")
+
+    values: dict[str, Any] = {}
+    if _has_value(sort_field):
+        values["sort_field"] = sort_field
+    if _has_value(sort_direction):
+        values["sort_direction"] = sort_direction
+    if _has_value(top):
+        values["top"] = top
+    return values
+
+
+def _requested_fields_from_semantics(frame: dict[str, Any]) -> list[str]:
+    requested_fields = list(dict.fromkeys(_as_list(frame.get("requested_fields"))))
+    sort_field = _ordering_values(frame).get("sort_field")
+    if _has_value(sort_field) and sort_field not in requested_fields:
+        requested_fields.append(str(sort_field))
+    return requested_fields
+
+
+def has_grouping_signal(
+    user_message: str,
+    arguments: dict[str, Any] | None = None,
+) -> bool:
+    del user_message
+    return _grouping_requested(arguments or {})
 
 
 def has_ranked_row_list_signal(
     user_message: str,
     arguments: dict[str, Any] | None = None,
 ) -> bool:
+    del user_message
     arguments = arguments or {}
-    if has_grouping_signal(user_message, arguments):
-        return False
-
-    has_rank_signal = (
-        has_any(user_message, RANKING_SIGNALS)
-        or arguments.get("sort_direction") not in (None, "", [])
-        or arguments.get("top") not in (None, "", [])
-    )
-    if not has_rank_signal:
-        return False
-
-    return has_any(user_message, ROW_LEVEL_SIGNALS)
+    return _row_collection_requested(arguments) and bool(_ordering_values(arguments))
 
 
 def is_amount_rank_request(
     user_message: str,
     arguments: dict[str, Any] | None = None,
 ) -> bool:
-    arguments = arguments or {}
-    requested_fields = set(arguments.get("requested_fields") or [])
-    metric = arguments.get("metric")
-    return (
-        has_any(user_message, AMOUNT_SIGNALS)
-        or metric == "business_amount"
-        or "business_amount" in requested_fields
-    )
+    del user_message
+    return _ordering_values(arguments or {}).get("sort_field") == "business_amount"
 
 
 def force_ranked_row_list_plan(
     user_message: str,
     plan: SalesExecutionPlan,
 ) -> SalesExecutionPlan:
+    del user_message
     if plan.status != SalesPlanStatus.READY:
         return plan
 
     arguments = dict(plan.arguments or {})
-    if not has_ranked_row_list_signal(user_message, arguments):
+    if not _row_collection_requested(arguments) or _grouping_requested(arguments):
+        return plan
+
+    ordering_values = _ordering_values(arguments)
+    if not ordering_values and plan.tool_name != SalesToolName.GROUP_SUMMARY:
         return plan
 
     arguments.pop("group_by", None)
     arguments.pop("group_date_field", None)
-    if is_amount_rank_request(user_message, arguments):
-        requested_fields = list(dict.fromkeys(arguments.get("requested_fields") or []))
-        if "business_amount" not in requested_fields:
-            requested_fields.append("business_amount")
+    arguments.update(ordering_values)
+
+    requested_fields = _requested_fields_from_semantics(arguments)
+    if requested_fields:
         arguments["requested_fields"] = requested_fields
-        arguments.setdefault("sort_direction", "desc")
 
     plan.status = SalesPlanStatus.READY
     plan.tool_name = SalesToolName.QUERY
@@ -155,8 +201,8 @@ def force_ranked_row_list_plan(
     plan.clarification_options = []
     plan.missing_information = []
     plan.reason = (
-        "Ranked row-level project request detected; using project list sorting "
-        "instead of grouped aggregation."
+        "Semantic frame describes row-level projects with ordering and no "
+        "grouping/aggregation; using project list execution."
     )
     return plan
 
@@ -165,24 +211,12 @@ def force_ranked_row_list_frame(
     user_message: str,
     frame: dict[str, Any],
 ) -> dict[str, Any]:
-    arguments = {
-        **dict(frame.get("filters") or {}),
-        **dict(frame.get("temporal_scope") or {}),
-    }
-    for key in (
-        "group_by",
-        "group_date_field",
-        "requested_fields",
-        "aggregation",
-        "metric",
-        "top",
-        "sort_direction",
-    ):
-        value = frame.get(key)
-        if value not in (None, "", []):
-            arguments[key] = value
+    del user_message
+    if not _row_collection_requested(frame) or _grouping_requested(frame):
+        return frame
 
-    if not has_ranked_row_list_signal(user_message, arguments):
+    ordering_values = _ordering_values(frame)
+    if not ordering_values and frame.get("response_mode") != "group_summary":
         return frame
 
     corrected = dict(frame)
@@ -191,15 +225,11 @@ def force_ranked_row_list_frame(
     corrected["response_mode"] = "list"
     corrected.pop("group_by", None)
     corrected.pop("group_date_field", None)
+    corrected.update(ordering_values)
 
-    if is_amount_rank_request(user_message, arguments):
-        requested_fields = list(dict.fromkeys(corrected.get("requested_fields") or []))
-        if "business_amount" not in requested_fields:
-            requested_fields.append("business_amount")
+    requested_fields = _requested_fields_from_semantics(corrected)
+    if requested_fields:
         corrected["requested_fields"] = requested_fields
-        corrected.setdefault("sort_direction", "desc")
 
-    corrected["correction_reason"] = (
-        "ranked_row_list_request_overrode_group_summary"
-    )
+    corrected["correction_reason"] = "semantic_frame_row_list_consistency"
     return corrected

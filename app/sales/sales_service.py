@@ -1105,6 +1105,7 @@ class SalesService:
         business_amount_max: float | None = None,
         requested_fields: list[str] | None = None,
         display_fields: list[str] | None = None,
+        sort_field: str | None = None,
         sort_direction: str | None = None,
         top: int = 20,
     ):
@@ -1149,8 +1150,23 @@ class SalesService:
             business_amount_min=business_amount_min,
             business_amount_max=business_amount_max,
         )
-        if date_field:
-            reverse = str(sort_direction or "").strip().lower() == "desc"
+        reverse = str(sort_direction or "").strip().lower() == "desc"
+        if sort_field == "business_amount":
+            matched = sorted(
+                matched,
+                key=lambda project: self._to_number(project.get("business_amount")),
+                reverse=reverse,
+            )
+        elif sort_field in allowed_date_fields:
+            matched = sorted(
+                matched,
+                key=lambda project: (
+                    self._parse_date(project.get(sort_field)) is None,
+                    self._parse_date(project.get(sort_field)) or date.max,
+                ),
+                reverse=reverse,
+            )
+        elif date_field:
             matched = sorted(
                 matched,
                 key=lambda project: (
@@ -1183,6 +1199,7 @@ class SalesService:
             "returned_count": len(returned_projects),
             "requested_fields": requested_fields,
             "display_fields": display_fields,
+            "sort_field": sort_field,
             "sort_direction": sort_direction,
             "total_business_amount": total_business_amount,
             "average_business_amount": (

@@ -170,6 +170,32 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(matched)
         self.assertEqual(matched.selected_option_id, "status")
 
+    def test_sales_pending_clarification_detects_full_new_request(self):
+        now = datetime.now(timezone.utc)
+        pending = PendingClarification(
+            clarification_id="c1",
+            domain=AgentDomain.SALES,
+            original_message="최근에 계약한 사업 뭐가 있어?",
+            target_tool="query_sales_projects",
+            question="어떤 기간으로 볼까요?",
+            options=[],
+            created_at=now,
+            expires_at=now + timedelta(minutes=10),
+        )
+
+        self.assertTrue(
+            O365Orchestrator._looks_like_new_request_during_clarification(
+                user_message="다음주 제안 제출 예정 사업 중에서 사업금액 큰 순으로 정리해줘",
+                pending=pending,
+            )
+        )
+        self.assertFalse(
+            O365Orchestrator._looks_like_new_request_during_clarification(
+                user_message="오늘 기준으로",
+                pending=pending,
+            )
+        )
+
     async def test_orchestrator_stores_and_resumes_clarification(self):
         completed = {
             "success": True,

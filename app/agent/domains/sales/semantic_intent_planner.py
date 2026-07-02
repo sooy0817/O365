@@ -33,7 +33,12 @@ class SalesIntentPlan(BaseModel):
         "recommendation",
         "clarification",
     ]
+    subject_frame: dict[str, Any] = Field(default_factory=dict)
+    operation_frame: dict[str, Any] = Field(default_factory=dict)
     event_frame: dict[str, Any] = Field(default_factory=dict)
+    ordering_frame: dict[str, Any] = Field(default_factory=dict)
+    grouping_frame: dict[str, Any] = Field(default_factory=dict)
+    aggregation_frame: dict[str, Any] = Field(default_factory=dict)
     ranking_frame: dict[str, Any] = Field(default_factory=dict)
     temporal_semantics: dict[str, Any] = Field(default_factory=dict)
     interpretation: str | None = None
@@ -136,12 +141,31 @@ General boundary rules:
 Natural language understanding frame:
 - Fill interpretation with a short business-language paraphrase of what the
   user wants before choosing any tool.
+- Fill subject_frame first. Use {"entity":"project","granularity":"row"} when
+  the user wants individual projects, and use granularity="group" only when a
+  grouping dimension is explicitly requested.
+- Fill operation_frame independently from surface verbs. Use type="list" for
+  filtered rows, type="sort" for ordered rows, type="aggregate" for totals,
+  counts, averages, ratios, min, or max, and type="group" for grouped output.
 - Fill event_frame with the business event/state implied by the wording.
   Example: "contracted projects" means
   {"event_type":"contracted","status_filter":{"contract_status":"완료"},"date_basis":"contract_date"}.
+- Fill ordering_frame for row ordering. Example:
+  {"field":"business_amount","direction":"desc"} for largest business amount.
+- Fill grouping_frame only for explicit grouped dimensions such as owner,
+  department, customer, status, stage, or date. Example:
+  {"dimensions":["owner_name"]}.
+- Fill aggregation_frame only for aggregate metrics such as total, count,
+  average, ratio, max, or min. Example:
+  {"function":"sum","metric":"business_amount"}.
+- Do not infer group_summary from a vague verb alone. group_summary requires
+  grouping_frame or aggregation_frame evidence.
 - Fill ranking_frame for "recent/latest/top N" row requests.
   Example: "latest 5 contracted projects" means
   {"rank_type":"latest","date_basis":"contract_date","sort_direction":"desc","top":5}.
+- For amount ranking such as "사업금액 큰 순", fill
+  {"rank_type":"largest","sort_field":"business_amount","sort_direction":"desc"}.
+  This is still a project_list unless the user explicitly asks for grouping.
 - Fill temporal_semantics with the meaning of time expressions.
   Use {"kind":"range"} for "today's contracts", "this month", and explicit
   date ranges. Use {"kind":"as_of","anchor":"today"} for "as of today/currently"
@@ -195,6 +219,58 @@ Return only the SalesPlanCritique schema.
 """.strip()
 
 
+def _frame_has_value(frame: dict[str, Any], keys: tuple[str, ...]) -> bool:
+    return any(frame.get(key) not in (None, "", []) for key in keys)
+
+
+def canonicalize_sales_intent_plan(plan: SalesIntentPlan) -> SalesIntentPlan:
+    data = plan.model_dump()
+    ordering_frame = dict(data.get("ordering_frame") or {})
+    ranking_frame = dict(data.get("ranking_frame") or {})
+    grouping_frame = dict(data.get("grouping_frame") or {})
+    aggregation_frame = dict(data.get("aggregation_frame") or {})
+
+    has_ordering = _frame_has_value(
+        ordering_frame,
+        ("field", "sort_field", "direction", "sort_direction", "top"),
+    ) or _frame_has_value(
+        ranking_frame,
+        ("sort_field", "rank_field", "sort_direction", "top"),
+    )
+    has_grouping = _frame_has_value(
+        grouping_frame,
+        ("field", "fields", "dimension", "dimensions", "by"),
+    )
+    has_aggregation = _frame_has_value(
+        aggregation_frame,
+        ("function", "metric", "metrics", "measure"),
+    )
+
+    if has_ordering and not has_grouping and not has_aggregation:
+        if not data.get("subject_frame"):
+            data["subject_frame"] = {
+                "entity": "project",
+                "granularity": "row",
+            }
+        if not data.get("operation_frame"):
+            data["operation_frame"] = {"type": "sort"}
+
+        data["response_shape"] = "project_list"
+        data["intent"] = "project_list"
+        data["response_mode"] = "list"
+
+    if (has_grouping or has_aggregation) and data.get("response_shape") == "project_list":
+        data["response_shape"] = "group_summary"
+        data["intent"] = "group_summary"
+        data["response_mode"] = "group_summary"
+        if not data.get("operation_frame"):
+            data["operation_frame"] = {
+                "type": "group" if has_grouping else "aggregate"
+            }
+
+    return SalesIntentPlan.model_validate(data)
+
+
 class SalesSemanticIntentPlanner:
     def __init__(self, llm: Any):
         self.classifier = llm.with_structured_output(
@@ -219,9 +295,9 @@ class SalesSemanticIntentPlanner:
         )
 
         if isinstance(result, SalesIntentPlan):
-            return result
+            return canonicalize_sales_intent_plan(result)
 
-        return SalesIntentPlan.model_validate(result)
+        return canonicalize_sales_intent_plan(SalesIntentPlan.model_validate(result))
 
 
 class SalesSemanticPlanCritic:

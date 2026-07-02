@@ -666,6 +666,7 @@ def create_sales_tools(access_token: str):
         highlight_fields: list[str] | None = None,
         recommended_fields: list[str] | None = None,
         baseline_fields: list[str] | None = None,
+        sort_field: str | None = None,
         sort_direction: str | None = None,
         top: int = 10,
     ) -> dict:
@@ -691,6 +692,7 @@ def create_sales_tools(access_token: str):
             business_amount_max=business_amount_max,
             requested_fields=requested_fields,
             display_fields=display_fields,
+            sort_field=sort_field,
             sort_direction=sort_direction,
             top=top,
         )

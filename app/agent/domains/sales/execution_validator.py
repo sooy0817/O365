@@ -53,6 +53,7 @@ QUERY_ALLOWED_KEYS = {
     "recommended_fields",
     "display_fields",
     "highlight_fields",
+    "sort_field",
     "sort_direction",
     "top",
 }
@@ -120,6 +121,11 @@ VALID_DATE_FIELDS = {
     "interim_collected_date",
     "balance_collected_date",
     "tax_invoice_date",
+}
+
+VALID_SORT_FIELDS = {
+    "business_amount",
+    *VALID_DATE_FIELDS,
 }
 
 VALID_PERIODS = {
@@ -357,6 +363,10 @@ class SalesExecutionValidator:
         if normalized.get("date_field") not in (None, ""):
             if normalized["date_field"] not in VALID_DATE_FIELDS:
                 normalized.pop("date_field", None)
+
+        if normalized.get("sort_field") not in (None, ""):
+            if normalized["sort_field"] not in VALID_SORT_FIELDS:
+                normalized.pop("sort_field", None)
 
         if normalized.get("within_days") is not None:
             try:

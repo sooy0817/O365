@@ -310,7 +310,14 @@ class SalesToolRouterTests(unittest.TestCase):
             "response_mode": "group_summary",
             "temporal_scope": {"period": "next_week"},
             "date_basis": "proposal_due_date",
-            "metric": "business_amount",
+            "subject_frame": {
+                "entity": "project",
+                "granularity": "row",
+            },
+            "ordering_frame": {
+                "field": "business_amount",
+                "direction": "desc",
+            },
             "confidence": 0.9,
             "reason": "LLM incorrectly treated amount sorting as aggregation.",
         }

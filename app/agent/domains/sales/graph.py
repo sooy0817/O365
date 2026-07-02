@@ -808,17 +808,32 @@ class SalesGraphRunner:
         if event_date_basis not in (None, "", []) and slot_frame.get("date_basis") in (None, "", []):
             slot_frame["date_basis"] = event_date_basis
 
+        ordering_frame = dict(intent_frame.get("ordering_frame") or {})
         ranking_frame = dict(intent_frame.get("ranking_frame") or {})
         ranking_date_basis = ranking_frame.get("date_basis")
         if ranking_date_basis not in (None, "", []) and slot_frame.get("date_basis") in (None, "", []):
             slot_frame["date_basis"] = ranking_date_basis
-        if ranking_frame.get("top") not in (None, "", []) and slot_frame.get("top") in (None, "", []):
-            slot_frame["top"] = ranking_frame.get("top")
+        ordering_top = ordering_frame.get("top") or ranking_frame.get("top")
+        if ordering_top not in (None, "", []) and slot_frame.get("top") in (None, "", []):
+            slot_frame["top"] = ordering_top
+        ordering_direction = (
+            ordering_frame.get("direction")
+            or ordering_frame.get("sort_direction")
+            or ranking_frame.get("sort_direction")
+        )
         if (
-            ranking_frame.get("sort_direction") not in (None, "", [])
+            ordering_direction not in (None, "", [])
             and slot_frame.get("sort_direction") in (None, "", [])
         ):
-            slot_frame["sort_direction"] = ranking_frame.get("sort_direction")
+            slot_frame["sort_direction"] = ordering_direction
+        sort_field = (
+            ordering_frame.get("field")
+            or ordering_frame.get("sort_field")
+            or ranking_frame.get("sort_field")
+            or ranking_frame.get("rank_field")
+        )
+        if sort_field not in (None, "", []) and slot_frame.get("sort_field") in (None, "", []):
+            slot_frame["sort_field"] = sort_field
 
         temporal_semantics = dict(intent_frame.get("temporal_semantics") or {})
         temporal_kind = str(temporal_semantics.get("kind") or "").strip().casefold()
@@ -881,6 +896,7 @@ class SalesGraphRunner:
             "date_basis",
             "collection_state",
             "top",
+            "sort_field",
             "sort_direction",
         }
 
@@ -2561,7 +2577,7 @@ class SalesGraphRunner:
         if date_basis not in (None, "", []):
             arguments["date_basis"] = date_basis
 
-        for key in ("requested_fields", "aggregation", "metric", "top", "sort_direction"):
+        for key in ("requested_fields", "aggregation", "metric", "top", "sort_field", "sort_direction"):
             value = frame.get(key)
             if value not in (None, "", []):
                 arguments[key] = value
@@ -2936,6 +2952,7 @@ class SalesGraphRunner:
                 "within_days",
                 "business_amount_min",
                 "business_amount_max",
+                "sort_field",
                 "sort_direction",
                 "requested_fields",
                 "baseline_fields",

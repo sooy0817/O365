@@ -95,6 +95,25 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(FakeSalesService.captured_query_kwargs["sort_direction"], "desc")
 
+    async def test_query_sales_projects_tool_passes_sort_field(self):
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
+
+            tools = create_sales_tools("token")
+            query_tool = next(
+                tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects"
+            )
+            await query_tool.ainvoke(
+                {
+                    "date_field": "proposal_due_date",
+                    "sort_field": "business_amount",
+                    "sort_direction": "desc",
+                }
+            )
+
+        self.assertEqual(FakeSalesService.captured_query_kwargs["sort_field"], "business_amount")
+
     async def test_query_sales_projects_tool_preserves_display_and_highlight_fields(self):
         sales_tools = importlib.import_module("app.agent.tools.sales_tools")
         with patch.object(sales_tools, "SalesService", FakeSalesService):

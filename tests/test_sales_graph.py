@@ -5,6 +5,11 @@ from app.agent.domains.sales.clarification_answer_resolver import (
 )
 from app.agent.domains.sales.execution_validator import SalesExecutionValidator
 from app.agent.domains.sales.graph import SalesGraphRunner, SalesGraphState
+from app.agent.domains.sales.intent_correction import force_ranked_row_list_frame
+from app.agent.domains.sales.semantic_intent_planner import (
+    SalesIntentPlan,
+    canonicalize_sales_intent_plan,
+)
 from app.agent.domains.sales.requirement_context import build_requirement_context
 from app.agent.domains.sales.required_slot_engine import SalesRequiredSlotEngine
 from app.agent.domains.sales.tool_router import (
@@ -860,6 +865,112 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(slot_frame["sort_direction"], "desc")
         self.assertEqual(slot_frame["temporal_scope"]["date_to"], "2026-07-01")
         self.assertNotIn("date_from", slot_frame["temporal_scope"])
+
+    def test_amount_ranked_proposal_due_request_overrides_group_summary(self):
+        slot_frame = SalesGraphRunner._merge_intent_understanding_into_slot_frame(
+            intent_frame={
+                "response_shape": "group_summary",
+                "intent": "group_summary",
+                "response_mode": "group_summary",
+                "event_frame": {
+                    "event_type": "proposal_due",
+                    "date_basis": "proposal_due_date",
+                },
+                "ranking_frame": {
+                    "rank_type": "largest",
+                    "date_basis": "proposal_due_date",
+                    "sort_direction": "desc",
+                },
+                "ordering_frame": {
+                    "field": "business_amount",
+                    "direction": "desc",
+                },
+                "subject_frame": {
+                    "entity": "project",
+                    "granularity": "row",
+                },
+                "temporal_semantics": {"kind": "range", "period": "next_week"},
+                "interpretation": "다음주 제안 제출 예정 사업을 사업금액 기준으로 정리",
+            },
+            slot_frame={
+                "filters": {},
+                "temporal_scope": {},
+                "requested_fields": [],
+            },
+        )
+        frame = {
+            "response_shape": "group_summary",
+            "intent": "group_summary",
+            "response_mode": "group_summary",
+            **slot_frame,
+        }
+        corrected = force_ranked_row_list_frame(
+            "다음주 제안 제출 예정 사업 중에서 사업금액 큰 순으로 정리해줘",
+            frame,
+        )
+
+        self.assertEqual(corrected["intent"], "project_list")
+        self.assertEqual(corrected["response_mode"], "list")
+        self.assertEqual(corrected["date_basis"], "proposal_due_date")
+        self.assertEqual(corrected["temporal_scope"]["period"], "next_week")
+        self.assertEqual(corrected["sort_field"], "business_amount")
+        self.assertEqual(corrected["sort_direction"], "desc")
+        self.assertIn("business_amount", corrected["requested_fields"])
+
+    def test_intent_merge_does_not_infer_sort_field_from_interpretation_text(self):
+        slot_frame = SalesGraphRunner._merge_intent_understanding_into_slot_frame(
+            intent_frame={
+                "event_frame": {
+                    "event_type": "proposal_due",
+                    "date_basis": "proposal_due_date",
+                },
+                "ranking_frame": {
+                    "rank_type": "largest",
+                    "date_basis": "proposal_due_date",
+                    "sort_direction": "desc",
+                },
+                "interpretation": "다음주 제안 제출 예정 사업을 사업금액 기준으로 정리",
+            },
+            slot_frame={
+                "filters": {},
+                "temporal_scope": {},
+                "requested_fields": [],
+            },
+        )
+
+        self.assertEqual(slot_frame["date_basis"], "proposal_due_date")
+        self.assertEqual(slot_frame["sort_direction"], "desc")
+        self.assertNotIn("sort_field", slot_frame)
+
+    def test_intent_plan_canonicalizes_ordering_without_grouping_to_project_list(self):
+        plan = SalesIntentPlan(
+            response_shape="group_summary",
+            intent="group_summary",
+            response_mode="group_summary",
+            ordering_frame={
+                "field": "business_amount",
+                "direction": "desc",
+            },
+            grouping_frame={},
+            aggregation_frame={},
+            temporal_semantics={"kind": "range"},
+            interpretation=(
+                "다음주 제안서 제출 예정 사업을 사업금액 큰 순으로 "
+                "정리해달라는 요청입니다."
+            ),
+            ambiguities=[],
+            confidence=0.9,
+            reason="제안서 제출일 기준으로 사업금액을 정리해달라는 요청입니다.",
+        )
+
+        canonical = canonicalize_sales_intent_plan(plan)
+
+        self.assertEqual(canonical.response_shape, "project_list")
+        self.assertEqual(canonical.intent, "project_list")
+        self.assertEqual(canonical.response_mode, "list")
+        self.assertEqual(canonical.subject_frame["entity"], "project")
+        self.assertEqual(canonical.subject_frame["granularity"], "row")
+        self.assertEqual(canonical.operation_frame["type"], "sort")
 
     async def test_apply_clarification_context_clears_period_when_date_bound_is_confirmed(self):
         class FakeStructuredBuilder:

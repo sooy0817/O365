@@ -252,6 +252,16 @@ class O365Orchestrator:
                 )
                 return response
 
+            if (
+                pending_clarification is not None
+                and self._looks_like_new_request_during_clarification(
+                    user_message=user_message,
+                    pending=pending_clarification,
+                )
+            ):
+                self.pending_clarifications.cancel(conversation_key)
+                pending_clarification = None
+
             if pending_clarification is not None:
                 clarification_trace_meta = self._clarification_trace_meta(
                     pending_clarification
@@ -782,6 +792,51 @@ class O365Orchestrator:
         except Exception as error:
             print("[Sales Clarification Answer Resolver Error]", repr(error))
             return {}
+
+    @staticmethod
+    def _looks_like_new_request_during_clarification(
+        *,
+        user_message: str,
+        pending: PendingClarification,
+    ) -> bool:
+        if pending.domain != AgentDomain.SALES:
+            return False
+
+        normalized = "".join(str(user_message or "").split()).casefold()
+        if len(normalized) < 12:
+            return False
+
+        option_labels = {
+            "".join(str(option.label or "").split()).casefold()
+            for option in pending.options
+        }
+        option_ids = {
+            "".join(str(option.id or "").split()).casefold()
+            for option in pending.options
+        }
+        if normalized in option_labels or normalized in option_ids:
+            return False
+
+        has_sales_subject = any(
+            token in normalized
+            for token in ("사업", "프로젝트", "과제", "project")
+        )
+        has_request_action = any(
+            token in normalized
+            for token in (
+                "보여",
+                "알려",
+                "조회",
+                "찾아",
+                "정리",
+                "뽑아",
+                "제출",
+                "예정",
+                "순",
+                "top",
+            )
+        )
+        return has_sales_subject and has_request_action
 
     async def _build_route_clarification_response(
         self,
