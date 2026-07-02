@@ -178,6 +178,80 @@ def test_query_sales_projects_filters_unpaid_advance_projects():
     assert result["filters"]["uncollected_only"] is True
 
 
+def test_query_sales_projects_sorts_desc_when_requested():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "A",
+            "project_name": "프로젝트 A",
+            "contract_status": "완료",
+            "contract_date": "2026-06-10",
+            "business_amount": 100,
+        },
+        {
+            "project_id": "B",
+            "project_name": "프로젝트 B",
+            "contract_status": "완료",
+            "contract_date": "2026-06-30",
+            "business_amount": 200,
+        },
+    ]
+
+    result = service.query_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        contract_status="완료",
+        date_field="contract_date",
+        sort_direction="desc",
+        top=5,
+    )
+
+    assert [project["project_id"] for project in result["projects"]] == ["B", "A"]
+    assert result["sort_direction"] == "desc"
+
+
+def test_query_sales_projects_top_does_not_backfill_out_of_date_range():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "JUL-1",
+            "project_name": "July project 1",
+            "contract_date": "2026-07-01",
+            "business_amount": 100,
+        },
+        {
+            "project_id": "JUL-2",
+            "project_name": "July project 2",
+            "contract_date": "2026-07-01",
+            "business_amount": 200,
+        },
+        {
+            "project_id": "SEP-1",
+            "project_name": "September project",
+            "contract_date": "2026-09-01",
+            "business_amount": 300,
+        },
+    ]
+
+    result = service.query_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        date_field="contract_date",
+        date_from="2026-07-01",
+        date_to="2026-07-01",
+        sort_direction="desc",
+        top=5,
+    )
+
+    assert result["count"] == 2
+    assert result["returned_count"] == 2
+    assert [project["project_id"] for project in result["projects"]] == ["JUL-1", "JUL-2"]
+    assert result["filters"]["date_from"] == "2026-07-01"
+    assert result["filters"]["date_to"] == "2026-07-01"
+
+
 def test_resolve_sales_project_exact_and_fuzzy_candidates():
     service = SalesService("test-token")
     service._projects = lambda *args, **kwargs: [
@@ -366,6 +440,10 @@ def test_resolve_range_supports_month_and_quarter_periods():
     service = object.__new__(SalesService)
     service._today = lambda: date(2026, 6, 24)
 
+    assert service._resolve_range(period="this_month") == (
+        date(2026, 6, 1),
+        date(2026, 6, 30),
+    )
     assert service._resolve_range(period="last_month") == (
         date(2026, 5, 1),
         date(2026, 5, 31),

@@ -31,6 +31,10 @@ from app.agent.domains.sales.question_models import (
     SalesAmbiguityReview,
     SalesClarificationDraft,
 )
+from app.agent.domains.sales.intent_correction import (
+    force_ranked_row_list_plan,
+    has_grouping_signal,
+)
 
 STATUS_VALUE_FIELDS = {
     "sales_stage": SALES_STAGE_VALUES,
@@ -140,6 +144,15 @@ arguments 규칙:
 - 전체 범위를 명시하면 clarification 없이 실행한다.
 
 반드시 SalesExecutionPlan 구조만 반환한다.
+""".strip() + """
+
+Routing principles:
+- Row-level projects/items sorted or ranked by a field are project_list
+  requests and must use query_sales_projects.
+- group_summary requires an explicit grouping dimension, such as owner,
+  department, status, stage, date, customer, or phrases like grouped/by/aggregate.
+- Words like "정리해줘", "기준", "순", "상위", or "top" do not by themselves
+  make a request group_summary.
 """.strip()
 
 
@@ -558,6 +571,13 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         return decision
 
     @staticmethod
+    def _normalize_ranked_row_list(
+        user_message: str,
+        decision: SalesExecutionPlan,
+    ) -> SalesExecutionPlan:
+        return force_ranked_row_list_plan(user_message, decision)
+
+    @staticmethod
     def _normalize_installment_scope(
         user_message: str,
         decision: SalesExecutionPlan,
@@ -715,6 +735,12 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         arguments = dict(decision.arguments)
         group_by = arguments.get("group_by")
         group_date_field = arguments.get("group_date_field")
+
+        if (
+            decision.tool_name == SalesToolName.GROUP_SUMMARY
+            and not has_grouping_signal(user_message, arguments)
+        ):
+            return force_ranked_row_list_plan(user_message, decision)
 
         if not group_by:
             inferred_group_by, inferred_group_date_field = self._infer_group_by(user_message)
@@ -893,6 +919,7 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
         result = self._normalize_temporal_project_list_scope(user_message, result)
         result = self._normalize_specific_project_field_lookup(user_message, result)
         result = self._normalize_response_intent(user_message, result)
+        result = self._normalize_ranked_row_list(user_message, result)
         normalized = self._normalize_group_summary(user_message, result)
         normalized = self._normalize_date_scope(user_message, normalized)
         # An explicit grouping phrase such as "부서별 요약" fully defines the

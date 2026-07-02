@@ -115,6 +115,7 @@ class SalesTemporalInterpreter:
         )
         return self._to_frame(interpretation, fallback_scope=scope)
 
+    @staticmethod
     def _empty_result() -> dict[str, Any]:
         return {
             "temporal_scope": {},

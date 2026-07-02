@@ -5,9 +5,11 @@ from pydantic import BaseModel, Field
 
 from app.observability.langfuse_tracing import get_langchain_config
 from app.agent.domains.sales.slot_aliases import (
+    classify_date_basis,
     date_basis_alias_prompt_lines,
     date_basis_prompt_lines,
     infer_date_basis_from_text,
+    is_executable_date_field,
     requested_field_prompt_lines,
 )
 
@@ -25,6 +27,8 @@ class SalesSlotPlan(BaseModel):
     date_basis: str | None = None
     collection_state: str | None = None
     requested_fields_confidence: float | None = None
+    top: int | None = None
+    sort_direction: str | None = None
     continue_previous_scope: bool = False
 
 
@@ -38,7 +42,7 @@ def normalize_sales_slot_plan(
     if inferred_date_basis:
         plan.date_basis = inferred_date_basis
 
-        if not plan.requested_fields:
+        if not plan.requested_fields and is_executable_date_field(inferred_date_basis):
             plan.requested_fields = [inferred_date_basis]
 
     filters = dict(plan.filters or {})
@@ -46,6 +50,8 @@ def normalize_sales_slot_plan(
 
     if collection_state in {"unpaid", "uncollected"}:
         filters["uncollected_only"] = True
+
+    plan.temporal_scope["date_basis_type"] = classify_date_basis(plan.date_basis)
 
     plan.filters = filters
     return plan
@@ -134,6 +140,28 @@ SALES_SLOT_EXAMPLES = """
   "metric": null,
   "date_basis": "contract_due_date",
   "collection_state": null,
+  "top": null,
+  "sort_direction": null,
+  "continue_previous_scope": false
+}
+
+???: ??? ??? ?? ?? ??? ????? 5?? ???
+??:
+{
+  "filters": {
+    "contract_status": "??"
+  },
+  "temporal_scope": {},
+  "group_by": null,
+  "group_date_field": null,
+  "project_name_candidate": null,
+  "requested_fields": [],
+  "aggregation": null,
+  "metric": null,
+  "date_basis": "contract_date",
+  "collection_state": null,
+  "top": 5,
+  "sort_direction": "desc",
   "continue_previous_scope": false
 }
 
@@ -265,6 +293,8 @@ tool 이름은 절대 고르지 않는다.
 - group_date_field
 - project_name_candidate
 - requested_fields
+- top
+- sort_direction
 - continue_previous_scope
 - aggregation
 - metric

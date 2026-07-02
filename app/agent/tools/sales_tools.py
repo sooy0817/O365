@@ -67,7 +67,13 @@ def _get_sales_source_config() -> dict[str, str]:
     }
 
 
-def _compact_project(project: dict, highlight_fields: list[str] | None = None) -> dict:
+def _compact_project(
+    project: dict,
+    highlight_fields: list[str] | None = None,
+    display_fields: list[str] | None = None,
+    recommended_fields: list[str] | None = None,
+    baseline_fields: list[str] | None = None,
+) -> dict:
     keys = (
         "project_id",
         "project_name",
@@ -111,6 +117,18 @@ def _compact_project(project: dict, highlight_fields: list[str] | None = None) -
     result = {key: project.get(key) for key in keys if project.get(key) is not None}
     
     # Ensure highlight fields are included even if None
+    if display_fields:
+        for field in display_fields:
+            if field not in result and field in keys:
+                result[field] = project.get(field)
+        result["display_fields"] = display_fields
+
+    if recommended_fields:
+        result["recommended_fields"] = recommended_fields
+
+    if baseline_fields:
+        result["baseline_fields"] = baseline_fields
+
     if highlight_fields:
         for field in highlight_fields:
             if field not in result and field in keys:
@@ -120,10 +138,22 @@ def _compact_project(project: dict, highlight_fields: list[str] | None = None) -
     return result
 
 
-def _compact_projects(result: dict, highlight_fields: list[str] | None = None) -> dict:
+def _compact_projects(
+    result: dict,
+    highlight_fields: list[str] | None = None,
+    display_fields: list[str] | None = None,
+    recommended_fields: list[str] | None = None,
+    baseline_fields: list[str] | None = None,
+) -> dict:
     result = dict(result)
     result["projects"] = [
-        _compact_project(project, highlight_fields)
+        _compact_project(
+            project,
+            highlight_fields,
+            display_fields,
+            recommended_fields,
+            baseline_fields,
+        )
         for project in result.get("projects", [])
     ]
     return result
@@ -132,9 +162,26 @@ def _compact_projects(result: dict, highlight_fields: list[str] | None = None) -
 def _query_result_copy(
     result: dict,
     highlight_fields: list[str] | None = None,
+    display_fields: list[str] | None = None,
+    recommended_fields: list[str] | None = None,
+    baseline_fields: list[str] | None = None,
     query_context: dict | None = None,
 ) -> dict:
-    payload = _compact_projects(result, highlight_fields)
+    payload = _compact_projects(
+        result,
+        highlight_fields,
+        display_fields,
+        recommended_fields,
+        baseline_fields,
+    )
+    if display_fields:
+        payload["display_fields"] = list(display_fields)
+    if highlight_fields:
+        payload["highlight_fields"] = list(highlight_fields)
+    if recommended_fields:
+        payload["recommended_fields"] = list(recommended_fields)
+    if baseline_fields:
+        payload["baseline_fields"] = list(baseline_fields)
     if query_context:
         payload["query_context"] = query_context
     return payload
@@ -257,7 +304,7 @@ def create_sales_tools(access_token: str):
 
         metric_summary = result.get("metric_summary") or {}
 
-        if metric_summary.get("metric") == "collection_amount":
+        if metric_summary.get("metric") in {"collection_amount", "expected_collection_amount"}:
             value = metric_summary.get("value") or 0
             count = metric_summary.get("count") or 0
             label = metric_summary.get("period_label") or period_label or "선택한 기간"
@@ -614,6 +661,12 @@ def create_sales_tools(access_token: str):
         within_days: int | None = None,
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
+        requested_fields: list[str] | None = None,
+        display_fields: list[str] | None = None,
+        highlight_fields: list[str] | None = None,
+        recommended_fields: list[str] | None = None,
+        baseline_fields: list[str] | None = None,
+        sort_direction: str | None = None,
         top: int = 10,
     ) -> dict:
         """키워드와 구조화된 영업 필터를 함께 적용해 사업 목록을 조회한다."""
@@ -636,6 +689,9 @@ def create_sales_tools(access_token: str):
             within_days=within_days,
             business_amount_min=business_amount_min,
             business_amount_max=business_amount_max,
+            requested_fields=requested_fields,
+            display_fields=display_fields,
+            sort_direction=sort_direction,
             top=top,
         )
         highlights = [
@@ -658,6 +714,9 @@ def create_sales_tools(access_token: str):
         ]
         if keyword not in (None, ""):
             highlights.append("project_name")
+        for field in list(highlight_fields or requested_fields or []):
+            if field and field not in highlights:
+                highlights.append(field)
 
         title = "영업 사업 조회"
         message = (
@@ -686,7 +745,14 @@ def create_sales_tools(access_token: str):
             type_="sales_project_list",
             title=title,
             message=message,
-            data=_query_result_copy(result, highlights, query_context),
+            data=_query_result_copy(
+                result,
+                highlights,
+                list(display_fields or []),
+                list(recommended_fields or []),
+                list(baseline_fields or []),
+                query_context,
+            ),
         )
 
     @tool

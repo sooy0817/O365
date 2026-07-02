@@ -49,6 +49,11 @@ QUERY_ALLOWED_KEYS = {
     "metric",
     "date_basis",
     "requested_fields",
+    "baseline_fields",
+    "recommended_fields",
+    "display_fields",
+    "highlight_fields",
+    "sort_direction",
     "top",
 }
 
@@ -72,6 +77,9 @@ SUMMARY_ALLOWED_KEYS = {
     "metric",
     "date_basis",
     "requested_fields",
+    "baseline_fields",
+    "recommended_fields",
+    "display_fields",
 }
 
 GROUP_ALLOWED_KEYS = {
@@ -102,6 +110,7 @@ VALID_DATE_FIELDS = {
     "bid_due_date",
     "proposal_due_date",
     "contract_due_date",
+    "contract_date",
     "start_due_date",
     "project_end_date",
     "advance_due_date",
@@ -141,24 +150,23 @@ class SalesExecutionValidator:
     - 필수값이 없으면 clarification으로 전환한다.
     """
 
-    def validate(self, plan: SalesExecutionPlan | None) -> SalesExecutionPlan | None:
+    def validate(
+        self,
+        plan: SalesExecutionPlan | None,
+        *,
+        user_message: str | None = None,
+    ) -> SalesExecutionPlan | None:
         if plan is None:
             return None
 
         if plan.status == SalesPlanStatus.NEEDS_CLARIFICATION:
-            if self._has_minimum_execution_conditions(plan):
-                plan.status = SalesPlanStatus.READY
-                plan.missing_information = []
-                plan.clarification_question = None
-                plan.clarification_options = []
-                plan.reason = "실행에 필요한 최소 조건이 확정되어 바로 조회할 수 있습니다."
-                return plan
+            return plan
 
         if plan.status != SalesPlanStatus.READY:
             return plan
 
         if plan.tool_name == SalesToolName.QUERY:
-            return self._validate_query(plan)
+            return self._validate_query(plan, user_message=user_message)
 
         if plan.tool_name == SalesToolName.SUMMARY:
             return self._validate_summary(plan)
@@ -204,9 +212,29 @@ class SalesExecutionValidator:
         return False
 
 
-    def _validate_query(self, plan: SalesExecutionPlan) -> SalesExecutionPlan:
+    def _validate_query(
+        self,
+        plan: SalesExecutionPlan,
+        *,
+        user_message: str | None = None,
+    ) -> SalesExecutionPlan:
         arguments = self._filter_arguments(plan.arguments, QUERY_ALLOWED_KEYS)
         arguments = self._validate_common_temporal_arguments(arguments)
+
+        ambiguity = self._relative_temporal_ambiguity(
+            user_message=user_message,
+            intent=plan.intent,
+            response_mode=plan.response_mode,
+            arguments=arguments,
+        )
+        if ambiguity is not None:
+            return self._needs_clarification(
+                plan,
+                missing_information=ambiguity["missing_information"],
+                question=ambiguity["question"],
+                reason=ambiguity["reason"],
+                arguments=arguments,
+            )
 
         plan.arguments = arguments
         plan.intent = SalesExecutionIntent.PROJECT_LIST
@@ -349,6 +377,42 @@ class SalesExecutionValidator:
             normalized.pop("period", None)
 
         return normalized
+
+    @staticmethod
+    def _relative_temporal_ambiguity(
+        *,
+        user_message: str | None,
+        intent: SalesExecutionIntent | None,
+        response_mode: SalesResponseMode | None,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        if intent != SalesExecutionIntent.PROJECT_LIST and response_mode != SalesResponseMode.LIST:
+            return None
+
+        normalized = "".join(str(user_message or "").split()).casefold()
+        has_recent_signal = any(
+            token in normalized
+            for token in ("최근", "최신", "요즘", "latest", "recent")
+        )
+        has_current_bound = any(
+            token in normalized
+            for token in ("오늘기준", "현재기준", "지금기준", "오늘", "현재", "지금", "today", "current")
+        )
+        if not has_recent_signal:
+            return None
+        if has_current_bound:
+            return None
+        has_temporal_scope = any(
+            arguments.get(key) not in (None, "", [])
+            for key in ("period", "date_from", "date_to", "within_days")
+        )
+        if has_temporal_scope:
+            return None
+        return {
+            "missing_information": ["temporal scope or date range to define 'recent'"],
+            "question": "어떤 기간을 기준으로 최근 계약 사업을 볼까요? 예를 들어 오늘 기준, 이번 달, 지난달, 올해처럼 말씀해 주세요.",
+            "reason": "상대적 시점 표현(최근/최신)은 기간 기준이 확정되어야 안전하게 목록을 조회할 수 있습니다.",
+        }
 
     @staticmethod
     def _needs_clarification(

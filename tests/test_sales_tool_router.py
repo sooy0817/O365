@@ -11,6 +11,7 @@ from app.agent.domains.sales.tool_router import (
     SalesToolName,
     SalesToolRouter,
 )
+from app.agent.domains.sales.intent_correction import force_ranked_row_list_frame
 
 
 class SalesToolRouterTests(unittest.TestCase):
@@ -237,6 +238,94 @@ class SalesToolRouterTests(unittest.TestCase):
         self.assertEqual(normalized.tool_name, SalesToolName.QUERY)
         self.assertEqual(normalized.response_mode, SalesResponseMode.LIST)
         self.assertNotIn("group_by", normalized.arguments)
+
+    def test_ranked_project_rows_override_incorrect_group_summary_plan(self):
+        messages = [
+            "다음주 제안 제출 예정 사업 중에서 사업금액 큰 순으로 정리해줘",
+            "다음주 제안서 내야 하는 사업을 금액 높은 순으로 보여줘",
+            "차주 제안 제출 건을 매출 규모 순으로 뽑아줘",
+            "제안 제출일이 다음주인 사업 상위 10개 보여줘",
+            "다음주 제안 마감 사업을 큰 금액부터 나열해줘",
+        ]
+
+        for message in messages:
+            with self.subTest(message=message):
+                decision = SalesExecutionPlan(
+                    status=SalesPlanStatus.READY,
+                    tool_name=SalesToolName.GROUP_SUMMARY,
+                    intent=SalesExecutionIntent.GROUP_SUMMARY,
+                    response_mode=SalesResponseMode.GROUP_SUMMARY,
+                    arguments={
+                        "date_field": "proposal_due_date",
+                        "period": "next_week",
+                        "metric": "business_amount",
+                    },
+                    confidence=0.9,
+                    reason="LLM incorrectly treated amount sorting as aggregation.",
+                )
+
+                normalized = SalesToolRouter._normalize_ranked_row_list(
+                    message,
+                    decision,
+                )
+
+                self.assertEqual(normalized.tool_name, SalesToolName.QUERY)
+                self.assertEqual(normalized.intent, SalesExecutionIntent.PROJECT_LIST)
+                self.assertEqual(normalized.response_mode, SalesResponseMode.LIST)
+                self.assertEqual(normalized.arguments["date_field"], "proposal_due_date")
+                self.assertEqual(normalized.arguments["period"], "next_week")
+                self.assertEqual(normalized.arguments["sort_direction"], "desc")
+                self.assertIn("business_amount", normalized.arguments["requested_fields"])
+                self.assertNotIn("group_by", normalized.arguments)
+
+    def test_explicit_grouping_survives_rank_like_terms(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.GROUP_SUMMARY,
+            intent=SalesExecutionIntent.GROUP_SUMMARY,
+            response_mode=SalesResponseMode.GROUP_SUMMARY,
+            arguments={
+                "date_field": "proposal_due_date",
+                "period": "next_week",
+                "group_by": "owner_name",
+                "metric": "business_amount",
+            },
+            confidence=0.9,
+            reason="Explicit grouping request.",
+        )
+
+        normalized = SalesToolRouter._normalize_ranked_row_list(
+            "다음주 제안 제출 예정 사업을 담당자별 사업금액 순위로 정리해줘",
+            decision,
+        )
+
+        self.assertEqual(normalized.tool_name, SalesToolName.GROUP_SUMMARY)
+        self.assertEqual(normalized.response_mode, SalesResponseMode.GROUP_SUMMARY)
+        self.assertEqual(normalized.arguments["group_by"], "owner_name")
+
+    def test_ranked_project_rows_correct_semantic_frame_before_required_slots(self):
+        frame = {
+            "response_shape": "group_summary",
+            "intent": "group_summary",
+            "response_mode": "group_summary",
+            "temporal_scope": {"period": "next_week"},
+            "date_basis": "proposal_due_date",
+            "metric": "business_amount",
+            "confidence": 0.9,
+            "reason": "LLM incorrectly treated amount sorting as aggregation.",
+        }
+
+        corrected = force_ranked_row_list_frame(
+            "다음주 제안 제출 예정 사업 중에서 사업금액 큰 순으로 정리해줘",
+            frame,
+        )
+
+        self.assertEqual(corrected["response_shape"], "project_list")
+        self.assertEqual(corrected["intent"], "project_list")
+        self.assertEqual(corrected["response_mode"], "list")
+        self.assertEqual(corrected["sort_direction"], "desc")
+        self.assertIn("business_amount", corrected["requested_fields"])
+        self.assertNotIn("group_by", corrected)
 
     def test_unpaid_installment_request_is_normalized_to_query_filters(self):
         decision = SalesExecutionPlan(

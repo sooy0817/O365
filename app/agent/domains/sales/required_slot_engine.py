@@ -60,6 +60,8 @@ class SalesRequiredSlotEngine:
         if slot_name == "requested_fields":
             return bool(args.get("requested_fields"))
         if slot_name == "list_scope":
+            if SalesRequiredSlotEngine._needs_relative_temporal_scope(context):
+                return False
             return bool(
                 any(value not in (None, "", [], False) for value in (context.slot_frame.get("filters") or {}).values())
                 or any(args.get(key) not in (None, "", []) for key in ("period", "date_from", "date_to", "within_days"))
@@ -77,3 +79,26 @@ class SalesRequiredSlotEngine:
     @staticmethod
     def _choose_primary_slot(missing_slots: list[str]) -> str:
         return min(missing_slots, key=lambda slot_name: SLOT_PRIORITY.get(slot_name, 999))
+
+    @staticmethod
+    def _needs_relative_temporal_scope(context: SalesRequirementContext) -> bool:
+        if context.response_shape != "project_list":
+            return False
+        normalized = "".join(str(context.user_message or "").split()).casefold()
+        has_recent_signal = any(
+            token in normalized
+            for token in (
+                "최근",
+                "최신",
+                "요즘",
+                "latest",
+                "recent",
+                "current",
+            )
+        )
+        if not has_recent_signal:
+            return False
+        return not any(
+            context.current_arguments.get(key) not in (None, "", [])
+            for key in ("period", "date_from", "date_to", "within_days")
+        )

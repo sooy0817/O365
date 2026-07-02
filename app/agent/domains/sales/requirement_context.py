@@ -36,6 +36,8 @@ def build_requirement_context(
         "metric",
         "date_basis",
         "collection_state",
+        "top",
+        "sort_direction",
     ):
         value = slot_frame.get(key)
         if value not in (None, "", []):

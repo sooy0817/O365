@@ -98,6 +98,8 @@ class SalesService:
         elif period == "next_week":
             start = today - timedelta(days=today.weekday()) + timedelta(days=7)
             end = start + timedelta(days=6)
+        elif period == "this_month":
+            start, end = self._month_range(today)
         elif period == "next_month":
             start, end = self._month_range(today, 1)
         elif period == "last_month":
@@ -206,6 +208,38 @@ class SalesService:
             if schedule["rate"] > 0 and not schedule["collected_date"]
         )
         return enriched
+
+    def _iter_uncollected_schedules(self, project: dict) -> list[dict]:
+        return [
+            schedule
+            for schedule in project.get("collection_schedules", [])
+            if schedule.get("rate", 0) > 0 and not schedule.get("collected_date")
+        ]
+
+    def _expected_collection_amount(
+        self,
+        projects: list[dict],
+        *,
+        start: date | None,
+        end: date | None,
+    ) -> float:
+        return sum(
+            schedule["amount"]
+            for project in projects
+            for schedule in self._iter_uncollected_schedules(project)
+            if (start is None and end is None and self._parse_date(schedule.get("due_date")) is not None)
+            or self._in_range(schedule.get("due_date"), start, end)
+        )
+
+    def _overdue_collection_amount(self, projects: list[dict]) -> float:
+        today = self._today()
+        return sum(
+            schedule["amount"]
+            for project in projects
+            for schedule in self._iter_uncollected_schedules(project)
+            if (parsed_due := self._parse_date(schedule.get("due_date"))) is not None
+            and parsed_due < today
+        )
 
     def _due_projects(
         self,
@@ -320,6 +354,9 @@ class SalesService:
         projects: list[dict],
         group_by: str,
         group_date_field: str | None = None,
+        *,
+        collection_start: date | None = None,
+        collection_end: date | None = None,
     ) -> list[dict]:
         if group_by == "date":
             if not group_date_field:
@@ -351,7 +388,13 @@ class SalesService:
             values["uncollected_amount"] += self._to_number(project.get("uncollected_amount"))
             values["expected_collection_amount"] += sum(
                 schedule["amount"]
-                for schedule in project.get("matched_installments", [])
+                for schedule in self._iter_uncollected_schedules(project)
+                if (
+                    collection_start is None
+                    and collection_end is None
+                    and self._parse_date(schedule.get("due_date")) is not None
+                )
+                or self._in_range(schedule.get("due_date"), collection_start, collection_end)
             )
             values["collection_status_counts"][
                 project.get("collection_status") or "미정"
@@ -361,8 +404,9 @@ class SalesService:
             ] += 1
             values["overdue_count"] += sum(
                 1
-                for schedule in project.get("collection_schedules", [])
-                if schedule.get("status") == "연체"
+                for schedule in self._iter_uncollected_schedules(project)
+                if (parsed_due := self._parse_date(schedule.get("due_date"))) is not None
+                and parsed_due < self._today()
             )
 
         if group_by == "date":
@@ -416,7 +460,17 @@ class SalesService:
         top: int = 500,
     ):
 
+        if metric == "expected_collection_amount":
+            metric = "collection_amount"
+
         metric_summary = None
+        collection_start, collection_end = self._resolve_range(
+            date_from,
+            date_to,
+            period,
+            within_days,
+        )
+
 
         if metric == "collection_amount":
             aggregation = aggregation or "sum"
@@ -482,18 +536,12 @@ class SalesService:
         contract_status_amounts = defaultdict(float)
         collection_status_amounts = defaultdict(float)
         inspection_status_amounts = defaultdict(float)
-        total_overdue_amount = 0.0
         for project in projects:
             business_amount = self._to_number(project.get("business_amount"))
             stage_amounts[project.get("sales_stage") or "미정"] += business_amount
             contract_status_amounts[project.get("contract_status") or "미정"] += business_amount
             collection_status_amounts[project.get("collection_status") or "미정"] += business_amount
             inspection_status_amounts[project.get("inspection_status") or "미정"] += business_amount
-            total_overdue_amount += sum(
-                schedule["amount"]
-                for schedule in project.get("collection_schedules", [])
-                if schedule.get("status") == "연체"
-            )
         return {
             "total_projects": len(projects),
             "total_business_amount": sum(
@@ -502,10 +550,12 @@ class SalesService:
             "total_uncollected_amount": sum(
                 p["uncollected_amount"] for p in projects
             ),
-            "total_expected_collection_amount": sum(
-                p["uncollected_amount"] for p in projects
+            "total_expected_collection_amount": self._expected_collection_amount(
+                projects,
+                start=collection_start,
+                end=collection_end,
             ),
-            "total_overdue_amount": total_overdue_amount,
+            "total_overdue_amount": self._overdue_collection_amount(projects),
             "stage_counts": dict(stage_counts),
             "stage_amounts": dict(stage_amounts),
             "contract_status_counts": dict(
@@ -522,6 +572,12 @@ class SalesService:
             "inspection_status_amounts": dict(inspection_status_amounts),
             "filters": filters,
             "metric_summary": metric_summary,
+            "metric_definitions": {
+                "total_business_amount": "Sum of business_amount across filtered projects.",
+                "total_uncollected_amount": "Sum of all unpaid installment amounts across filtered projects, regardless of due date.",
+                "total_expected_collection_amount": "Sum of unpaid installment amounts whose due_date falls within the requested temporal scope. If no temporal scope is provided, includes all unpaid scheduled installments with a due date.",
+                "total_overdue_amount": "Sum of unpaid installment amounts whose due_date is before today.",
+            },
         }
 
     def get_projects_by_stage(
@@ -838,7 +894,19 @@ class SalesService:
             business_amount_min=business_amount_min,
             business_amount_max=business_amount_max,
         )
-        grouped = self._group_projects(projects, group_by, group_date_field)
+        collection_start, collection_end = self._resolve_range(
+            date_from,
+            date_to,
+            period,
+            within_days,
+        )
+        grouped = self._group_projects(
+            projects,
+            group_by,
+            group_date_field,
+            collection_start=collection_start,
+            collection_end=collection_end,
+        )
         return {
             "total_projects": len(projects),
             "group_by": group_by,
@@ -1035,9 +1103,14 @@ class SalesService:
         within_days: int | None = None,
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
+        requested_fields: list[str] | None = None,
+        display_fields: list[str] | None = None,
+        sort_direction: str | None = None,
         top: int = 20,
     ):
         projects = self._projects(hostname, site_path, list_name, 500)
+        requested_fields = list(dict.fromkeys(requested_fields or []))
+        display_fields = list(dict.fromkeys(display_fields or []))
         fields = (
             "project_id",
             "project_name",
@@ -1077,12 +1150,14 @@ class SalesService:
             business_amount_max=business_amount_max,
         )
         if date_field:
+            reverse = str(sort_direction or "").strip().lower() == "desc"
             matched = sorted(
                 matched,
                 key=lambda project: (
                     self._parse_date(project.get(date_field)) is None,
                     self._parse_date(project.get(date_field)) or date.max,
                 ),
+                reverse=reverse,
             )
         else:
             matched = sorted(
@@ -1106,6 +1181,9 @@ class SalesService:
             "keyword": keyword,
             "count": len(matched),
             "returned_count": len(returned_projects),
+            "requested_fields": requested_fields,
+            "display_fields": display_fields,
+            "sort_direction": sort_direction,
             "total_business_amount": total_business_amount,
             "average_business_amount": (
                 total_business_amount / len(matched) if matched else 0.0

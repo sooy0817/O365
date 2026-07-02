@@ -1,4 +1,6 @@
 from typing import Any
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from app.agent.domains.sales.slot_definitions import SLOT_DEFINITIONS
 from app.agent.domains.sales.slot_resolvers import SLOT_RESOLVER_REGISTRY
@@ -19,7 +21,14 @@ class SalesClarificationAnswerResolver:
     ) -> dict[str, Any]:
         if not expected_slot:
             return {}
-        if expected_slot == "temporal" and self.llm is not None:
+        if expected_slot in {"temporal", "list_scope"}:
+            current_bound = self._resolve_current_point_scope(
+                user_message,
+                base_arguments=base_arguments,
+            )
+            if current_bound:
+                return current_bound
+        if expected_slot in {"temporal", "list_scope"} and self.llm is not None:
             interpreter = SalesTemporalInterpreter(self.llm)
             interpreted = await interpreter.interpret(
                 user_message=user_message,
@@ -42,3 +51,45 @@ class SalesClarificationAnswerResolver:
             planning_context=planning_context,
             base_arguments=base_arguments,
         )
+
+    @staticmethod
+    def _resolve_current_point_scope(
+        user_message: str,
+        *,
+        base_arguments: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        normalized = "".join(str(user_message or "").split()).casefold()
+        cues = (
+            "\uc624\ub298",
+            "\uc624\ub298\uae30\uc900",
+            "\ud604\uc7ac\uae30\uc900",
+            "\uc9c0\uae08\uae30\uc900",
+            "\uc624\ub298\uc2dc\uc810",
+            "\ud604\uc7ac\uc2dc\uc810",
+            "\uc9c0\uae08\uc2dc\uc810",
+        )
+        if not any(cue in normalized for cue in cues):
+            return {}
+        today = datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+        base_arguments = dict(base_arguments or {})
+        sort_direction = str(base_arguments.get("sort_direction") or "").casefold()
+        has_rank_limit = base_arguments.get("top") not in (None, "", [])
+        has_rank_signal = any(
+            cue in normalized
+            for cue in ("\ucd5c\uadfc", "\ucd5c\uc2e0", "latest", "recent")
+        ) and any(character.isdigit() for character in normalized)
+        if has_rank_limit and sort_direction == "desc":
+            return {
+                "date_to": today,
+                "period_label": f"{today} \uae30\uc900",
+            }
+        if has_rank_signal:
+            return {
+                "date_to": today,
+                "period_label": f"{today} \uae30\uc900",
+            }
+        return {
+            "date_from": today,
+            "date_to": today,
+            "period_label": f"{today} \uae30\uc900",
+        }

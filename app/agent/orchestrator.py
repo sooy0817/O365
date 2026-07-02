@@ -9,6 +9,7 @@ from app.agent.contracts import (
     AgentDomain,
     Channel,
     ClarificationDecision,
+    ClarificationResolution,
     ClarificationType,
     ClarificationOption,
     ConfirmationDecision,
@@ -273,6 +274,29 @@ class O365Orchestrator:
                     )
                     return response
 
+                if (
+                    resolution.decision in {
+                        ClarificationDecision.REASK,
+                        ClarificationDecision.RESOLVED,
+                    }
+                    and pending_clarification.domain == AgentDomain.SALES
+                    and pending_clarification.allow_free_text
+                    and pending_clarification.expected_slot
+                    and resolution.selected_option_id is None
+                ):
+                    free_text_patch = await self._resolve_sales_free_text_clarification(
+                        user_message=user_message,
+                        pending=pending_clarification,
+                        base_arguments=dict(pending_clarification.base_arguments or {}),
+                    )
+                    if free_text_patch:
+                        resolution = ClarificationResolution(
+                            decision=ClarificationDecision.RESOLVED,
+                            confidence=0.9,
+                            reason="sales free-text clarification resolved",
+                            arguments_patch=free_text_patch,
+                        )
+
                 if resolution.decision == ClarificationDecision.CANCEL:
                     self.pending_clarifications.cancel(conversation_key)
                     response = self._cancelled_clarification_response()
@@ -393,7 +417,6 @@ class O365Orchestrator:
                     if (
                         claimed.domain == AgentDomain.SALES
                         and claimed.allow_free_text
-                        and selected is None
                         and claimed.expected_slot
                     ):
                         try:
@@ -453,9 +476,21 @@ class O365Orchestrator:
                             tags=["clarification", "reentry"],
                         ) as reentry_trace:
                             if claimed.domain == AgentDomain.SALES:
+                                if hasattr(agent, "set_clarification_context"):
+                                    agent.set_clarification_context(
+                                        conversation_key,
+                                        {
+                                            "original_message": claimed.original_message,
+                                            "answer": user_message,
+                                            "selected_label": selected.label if selected else user_message,
+                                            "expected_slot": claimed.expected_slot,
+                                            "target_tool": claimed.target_tool,
+                                            "arguments": arguments,
+                                        },
+                                    )
                                 response = await agent.run(
                                     user_id=user_id,
-                                    user_message=clarified_message,
+                                    user_message=claimed.original_message,
                                     access_token=access_token,
                                     thread_id=conversation_key,
                                 )
@@ -565,6 +600,7 @@ class O365Orchestrator:
                         "route_validation_clarification": True,
                         "route_ambiguity_level": route_assessment.ambiguity_level,
                         "route_confidence_margin": route_assessment.confidence_margin,
+                        **self._route_assessment_trace_meta(route_assessment),
                         **self._trace_response_metadata(response),
                     },
                 )
@@ -580,6 +616,7 @@ class O365Orchestrator:
                     "route_reason": decision.reason,
                     "route_confidence_margin": route_assessment.confidence_margin,
                     "fallback": final_domain not in self.domain_agents,
+                    **self._route_assessment_trace_meta(route_assessment),
                 }
             )
 
@@ -723,6 +760,29 @@ class O365Orchestrator:
             pending=pending,
         )
 
+    async def _resolve_sales_free_text_clarification(
+        self,
+        *,
+        user_message: str,
+        pending: PendingClarification,
+        base_arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        try:
+            from app.agent.domains.sales.clarification_answer_resolver import (
+                SalesClarificationAnswerResolver,
+            )
+
+            sales_llm = getattr(self.sales_agent, "llm", None)
+            return await SalesClarificationAnswerResolver(sales_llm).resolve(
+                expected_slot=pending.expected_slot,
+                user_message=user_message,
+                planning_context=pending.slot_metadata,
+                base_arguments=base_arguments,
+            )
+        except Exception as error:
+            print("[Sales Clarification Answer Resolver Error]", repr(error))
+            return {}
+
     async def _build_route_clarification_response(
         self,
         *,
@@ -854,6 +914,9 @@ class O365Orchestrator:
         if payload.get("type") == "clarification_required":
             return response
 
+        if str(payload.get("type") or "").startswith("sales_"):
+            return response
+
         if target_tool == "get_sales_summary" and payload.get("type") == "sales_summary":
             payload["title"] = f"{selected_text} 기준 영업 현황 요약"
             prefix = (
@@ -960,6 +1023,48 @@ class O365Orchestrator:
                 if isinstance(data.get("confidence_meta"), dict)
                 else None
             ),
+        }
+
+    @staticmethod
+    def _route_assessment_trace_meta(
+        assessment: RouteAssessment,
+    ) -> dict[str, Any]:
+        candidates = list(assessment.candidates or [])
+        if not candidates:
+            return {
+                "route_candidate_domains": [],
+                "route_combined_scores": {},
+                "route_validator_scores": {},
+                "route_router_scores": {},
+                "route_top_domain": None,
+                "route_second_domain": None,
+                "route_clarification_reason": assessment.clarification_reason,
+            }
+
+        top = candidates[0]
+        second = candidates[1] if len(candidates) > 1 else None
+        return {
+            "route_candidate_domains": [candidate.domain.value for candidate in candidates],
+            "route_router_scores": {
+                candidate.domain.value: candidate.router_confidence
+                for candidate in candidates
+            },
+            "route_validator_scores": {
+                candidate.domain.value: candidate.validator_confidence
+                for candidate in candidates
+            },
+            "route_combined_scores": {
+                candidate.domain.value: candidate.combined_confidence
+                for candidate in candidates
+            },
+            "route_candidate_reasons": {
+                candidate.domain.value: candidate.reason for candidate in candidates
+            },
+            "route_top_domain": top.domain.value,
+            "route_top_score": top.combined_confidence,
+            "route_second_domain": second.domain.value if second else None,
+            "route_second_score": second.combined_confidence if second else None,
+            "route_clarification_reason": assessment.clarification_reason,
         }
 
     def _capture_calendar_pending_action(

@@ -20,8 +20,12 @@ def resolve_temporal_slot(
 ) -> dict[str, Any]:
     normalized = _normalize(user_message)
     temporal_aliases = {
+        "\uc624\ub298": {"period": "today"},
+        "\ud604\uc7ac": {"period": "today"},
+        "\uc9c0\uae08": {"period": "today"},
         "\uc774\ubc88\uc8fc": {"period": "this_week"},
         "\uc774\ubc88\uc8fc\uac04": {"period": "this_week"},
+        "\ub0b4\uc77c": {"period": "tomorrow"},
         "\ub2e4\uc74c\uc8fc": {"period": "next_week"},
         "\uc774\ubc88\ub2ec": {"period": "this_month"},
         "\ub2e4\uc74c\ub2ec": {"period": "next_month"},

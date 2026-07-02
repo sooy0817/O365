@@ -80,6 +80,46 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
             {"installment_type": "advance", "uncollected_only": True},
         )
 
+    async def test_query_sales_projects_tool_passes_sort_direction(self):
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
+
+            tools = create_sales_tools("token")
+            query_tool = next(
+                tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects"
+            )
+            await query_tool.ainvoke(
+                {"date_field": "contract_date", "sort_direction": "desc", "top": 5}
+            )
+
+        self.assertEqual(FakeSalesService.captured_query_kwargs["sort_direction"], "desc")
+
+    async def test_query_sales_projects_tool_preserves_display_and_highlight_fields(self):
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
+
+            tools = create_sales_tools("token")
+            query_tool = next(
+                tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects"
+            )
+            raw = await query_tool.ainvoke(
+                {
+                    "display_fields": ["project_name", "customer_name", "contract_date"],
+                    "highlight_fields": ["contract_date"],
+                    "recommended_fields": ["proposal_due_date", "contract_due_date"],
+                    "baseline_fields": ["project_name", "customer_name", "owner_name"],
+                }
+            )
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+
+        payload = parsed["payload"]["data"]
+        self.assertEqual(FakeSalesService.captured_query_kwargs["display_fields"], ["project_name", "customer_name", "contract_date"])
+        self.assertEqual(payload["projects"], [])
+        self.assertEqual(payload["recommended_fields"], ["proposal_due_date", "contract_due_date"])
+        self.assertEqual(payload["baseline_fields"], ["project_name", "customer_name", "owner_name"])
+
     async def test_resolve_sales_project_tool_returns_resolution_data(self):
         sales_tools = importlib.import_module("app.agent.tools.sales_tools")
         with patch.object(sales_tools, "SalesService", FakeSalesService):

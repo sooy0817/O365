@@ -11,6 +11,7 @@ except ImportError:
     from langgraph.checkpoint.memory import MemorySaver as InMemorySaver
 
 from app.agent.domains.base import ToolCallingDomainAgent
+from app.agent.domains.sales.capability_registry import build_sales_capability_context
 from app.agent.domains.sales.graph import SalesGraphRunner
 from app.agent.domains.sales.prompt import build_sales_prompt
 from app.agent.domains.sales.tool_router import SalesToolRouter
@@ -34,6 +35,7 @@ class SalesAgent(ToolCallingDomainAgent):
         self.tool_router = SalesToolRouter(self.llm)
         self._columns_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._query_contexts: dict[str, dict[str, Any]] = {}
+        self._clarification_contexts: dict[str, dict[str, Any]] = {}
 
     def build_prompt(self) -> str:
         return build_sales_prompt()
@@ -103,6 +105,7 @@ class SalesAgent(ToolCallingDomainAgent):
     ) -> dict[str, Any]:
         return {
             **self._get_columns_context(user_id, access_token),
+            "capability_registry": build_sales_capability_context(),
             "tool_schemas": [
                 {
                     "name": getattr(tool, "name", None),
@@ -113,6 +116,9 @@ class SalesAgent(ToolCallingDomainAgent):
                 if getattr(tool, "args_schema", None) is not None
             ],
         }
+
+    def set_clarification_context(self, thread_id: str, context: dict[str, Any]) -> None:
+        self._clarification_contexts[thread_id] = dict(context or {})
 
     async def run(
         self,
@@ -131,6 +137,9 @@ class SalesAgent(ToolCallingDomainAgent):
             planning_context["previous_query_context"] = self._query_contexts.get(
                 thread_id
             )
+            clarification_context = self._clarification_contexts.pop(thread_id, None)
+            if clarification_context:
+                planning_context["clarification_context"] = clarification_context
             runner = SalesGraphRunner(
                 llm=self.llm,
                 tool_router=self.tool_router,

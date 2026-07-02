@@ -115,3 +115,42 @@ def test_collection_amount_summary_uses_collection_due_projects():
     assert result["metric_summary"]["period_label"] == "이번 달"
     assert result["metric_summary"]["value"] == 12345
     assert result["metric_summary"]["count"] == 1
+
+
+def test_expected_collection_amount_summary_uses_collection_due_projects():
+    service = SalesService.__new__(SalesService)
+    service.get_collection_due_projects = lambda **kwargs: {
+        "projects": [
+            {
+                "sales_stage": "怨꾩빟",
+                "business_amount": 100,
+                "uncollected_amount": 50,
+                "contract_status": "吏꾪뻾",
+                "collection_status": "?덉젙",
+                "inspection_status": "誘몄젙",
+            }
+        ],
+        "total_expected_collection_amount": 12345,
+        "count": 1,
+    }
+
+    result = SalesService.get_sales_summary(
+        service,
+        hostname="host",
+        site_path="site",
+        list_name="list",
+        date_from="2026-07-01",
+        date_to="2026-07-31",
+        period_label="2026-07-01부터 2026-07-31까지",
+        aggregation="sum",
+        metric="expected_collection_amount",
+        date_basis="collection_due",
+    )
+
+    assert result["total_projects"] == 1
+    assert result["filters"]["date_from"] == "2026-07-01"
+    assert result["filters"]["date_to"] == "2026-07-31"
+    assert result["filters"]["date_basis"] == "collection_due"
+    assert result["metric_summary"]["metric"] == "collection_amount"
+    assert result["metric_summary"]["value"] == 12345
+    assert result["metric_summary"]["count"] == 1

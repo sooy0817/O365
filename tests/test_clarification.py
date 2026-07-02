@@ -36,6 +36,8 @@ class FakeAgent:
         )
         self.calls = []
         self.clarified_calls = []
+        self.clarification_contexts = []
+        self.llm = None
 
     async def run(self, **kwargs):
         self.calls.append(kwargs)
@@ -58,12 +60,36 @@ class FakeAgent:
         )
         return self.responses.pop(0)
 
+    def set_clarification_context(self, thread_id, context):
+        self.clarification_contexts.append(
+            {"thread_id": thread_id, "context": dict(context or {})}
+        )
+
 
 class FakeClarificationResolver:
     async def resolve(self, user_message, pending):
         return ClarificationResolution(
             decision=ClarificationDecision.RESOLVED,
             selected_option_id="bid",
+            confidence=1.0,
+            reason="test",
+        )
+
+
+class ReaskingClarificationResolver:
+    async def resolve(self, user_message, pending):
+        return ClarificationResolution(
+            decision=ClarificationDecision.REASK,
+            confidence=0.0,
+            reason="test",
+        )
+
+
+class ThisMonthClarificationResolver:
+    async def resolve(self, user_message, pending):
+        return ClarificationResolution(
+            decision=ClarificationDecision.RESOLVED,
+            selected_option_id="this_month",
             confidence=1.0,
             reason="test",
         )
@@ -183,7 +209,10 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(router.calls), 1)
         self.assertEqual(len(sales.calls), 2)
         self.assertEqual(len(sales.clarified_calls), 0)
-        self.assertIn('"deadline_type": "bid"', sales.calls[1]["user_message"])
+        self.assertEqual(
+            sales.clarification_contexts[-1]["context"]["arguments"]["deadline_type"],
+            "bid",
+        )
 
     async def test_sales_clarification_can_ask_a_second_question(self):
         second_clarification = clarification_response()
@@ -225,6 +254,120 @@ class ClarificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(expired)
         self.assertIsNotNone(pending)
         self.assertEqual(pending.original_message, "특정 유형의 사업")
+
+    async def test_sales_clarification_accepts_free_text_today_answer(self):
+        completed = {
+            "success": True,
+            "payload": {"type": "sales_project_list", "data": {"projects": []}},
+        }
+        clarification = clarification_response()
+        clarification["payload"]["data"]["pending_clarification"]["allow_free_text"] = True
+        clarification["payload"]["data"]["pending_clarification"]["expected_slot"] = "list_scope"
+        clarification["payload"]["data"]["pending_clarification"]["base_arguments"] = {
+            "date_field": "contract_date",
+            "top": 5,
+            "sort_direction": "desc",
+        }
+        sales = FakeAgent([clarification, completed])
+        fallback = FakeAgent()
+        orchestrator = O365Orchestrator(
+            router=FakeRouter(),
+            calendar_agent=fallback,
+            general_agent=fallback,
+            todo_agent=fallback,
+            lists_agent=fallback,
+            sales_agent=sales,
+            notification_agent=fallback,
+            document_agent=fallback,
+            pending_clarification_store=PendingClarificationStore(),
+            clarification_resolver=ReaskingClarificationResolver(),
+        )
+
+        first = await orchestrator.run(
+            user_id="user",
+            user_message="최근에 계약한 사업 뭐가 있어? 최신순으로 5개만",
+            access_token="token",
+            conversation_id="conversation",
+        )
+        second = await orchestrator.run(
+            user_id="user",
+            user_message="오늘",
+            access_token="token",
+            conversation_id="conversation",
+        )
+
+        self.assertEqual(first["payload"]["type"], "clarification_required")
+        self.assertEqual(second["payload"]["type"], "sales_project_list")
+        self.assertEqual(len(sales.calls), 2)
+        self.assertTrue(sales.clarification_contexts)
+        context = sales.clarification_contexts[-1]["context"]
+        self.assertEqual(context["expected_slot"], "list_scope")
+        self.assertIn("arguments", context)
+        self.assertNotIn("date_from", context["arguments"])
+        self.assertIn("date_to", context["arguments"])
+
+    async def test_sales_clarification_today_free_text_overrides_selected_month_option(self):
+        completed = {
+            "success": True,
+            "payload": {"type": "sales_project_list", "data": {"projects": []}},
+        }
+        clarification = clarification_response()
+        pending = clarification["payload"]["data"]["pending_clarification"]
+        pending["allow_free_text"] = True
+        pending["expected_slot"] = "list_scope"
+        pending["base_arguments"] = {
+            "date_field": "contract_date",
+            "top": 5,
+            "sort_direction": "desc",
+        }
+        pending["options"] = [
+            {
+                "id": "this_month",
+                "label": "이번 달",
+                "arguments_patch": {"period": "this_month"},
+            },
+            {
+                "id": "last_month",
+                "label": "지난달",
+                "arguments_patch": {"period": "last_month"},
+            },
+        ]
+        sales = FakeAgent([clarification, completed])
+        fallback = FakeAgent()
+        orchestrator = O365Orchestrator(
+            router=FakeRouter(),
+            calendar_agent=fallback,
+            general_agent=fallback,
+            todo_agent=fallback,
+            lists_agent=fallback,
+            sales_agent=sales,
+            notification_agent=fallback,
+            document_agent=fallback,
+            pending_clarification_store=PendingClarificationStore(),
+            clarification_resolver=ThisMonthClarificationResolver(),
+        )
+
+        await orchestrator.run(
+            user_id="user",
+            user_message="최근에 계약한 사업 뭐가 있어? 최신순으로 5개만",
+            access_token="token",
+            conversation_id="conversation",
+        )
+        response = await orchestrator.run(
+            user_id="user",
+            user_message="오늘 기준으로",
+            access_token="token",
+            conversation_id="conversation",
+        )
+
+        self.assertEqual(response["payload"]["type"], "sales_project_list")
+        context = sales.clarification_contexts[-1]["context"]
+        arguments = context["arguments"]
+        self.assertEqual(arguments["period"], "this_month")
+        self.assertNotIn("date_from", arguments)
+        self.assertIn("date_to", arguments)
+        self.assertEqual(arguments["top"], 5)
+        self.assertEqual(arguments["sort_direction"], "desc")
 
 
 if __name__ == "__main__":

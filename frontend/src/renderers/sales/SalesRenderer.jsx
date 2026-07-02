@@ -63,6 +63,14 @@ function formatPercent(value, total) {
   return `${Math.round((number / base) * 100)}%`;
 }
 
+function formatRate(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return "-";
+  }
+  return `${number}%`;
+}
+
 function toRatio(value, total) {
   const number = Number(value);
   const base = Number(total);
@@ -836,6 +844,12 @@ function ProjectListCards({ payload }) {
         ) : (
           projects.map((project, index) => {
             const highlights = new Set(project.highlight_fields ?? []);
+            const recommendedFields = new Set(project.recommended_fields ?? []);
+            const baselineFields = new Set(project.baseline_fields ?? []);
+            const displayFields = Array.isArray(project.display_fields)
+              ? project.display_fields
+              : [];
+            const displayFieldSet = new Set(displayFields);
             const projectStatusBadges = getProjectStatusBadges(project);
             const matchedInstallmentBadges = getMatchedInstallmentBadges(project);
 
@@ -873,6 +887,53 @@ function ProjectListCards({ payload }) {
                   ? riskCollectionSchedules
                   : [];
 
+            const shouldShowField = (fieldName) =>
+              displayFieldSet.size === 0 || displayFieldSet.has(fieldName);
+            const shouldShowCollectionSchedules =
+              installment ||
+              shouldShowField("collection_schedules") ||
+              ["advance", "interim", "balance"].some(
+                (type) =>
+                  shouldShowField(`${type}_due_date`) ||
+                  shouldShowField(`${type}_amount`),
+              );
+
+            const detailItems = [];
+            const detailRoleFor = (fieldName) => {
+              if (highlights.has(fieldName)) return "requested";
+              if (recommendedFields.has(fieldName)) return "recommended";
+              if (baselineFields.has(fieldName)) return "baseline";
+              return "display";
+            };
+            const pushDetailItem = (fieldName, label, value) => {
+              if (!shouldShowField(fieldName)) return;
+              detailItems.push([fieldName, label, value, detailRoleFor(fieldName)]);
+            };
+            pushDetailItem("owner_name", "담당자", project.owner_name || "-");
+            pushDetailItem("department", "부서", project.department || "-");
+            pushDetailItem("contract_date", "계약일", formatDate(project.contract_date));
+            pushDetailItem("contract_due_date", "계약예정", formatDate(project.contract_due_date));
+            pushDetailItem("bid_due_date", "입찰 마감", formatDate(project.bid_due_date));
+            pushDetailItem("proposal_due_date", "제안서 제출", formatDate(project.proposal_due_date));
+            pushDetailItem("start_due_date", "착수 예정일", formatDate(project.start_due_date));
+            pushDetailItem("project_end_date", "프로젝트 종료일", formatDate(project.project_end_date));
+            pushDetailItem("collection_status", "수금상태", project.collection_status || "-");
+            pushDetailItem("contract_status", "계약상태", project.contract_status || "-");
+            pushDetailItem("business_amount", "사업금액", formatMoney(project.business_amount));
+            pushDetailItem("advance_rate", "선금 비율", formatRate(project.advance_rate));
+            pushDetailItem("interim_rate", "중도금 비율", formatRate(project.interim_rate));
+            pushDetailItem("balance_rate", "잔금 비율", formatRate(project.balance_rate));
+
+            detailItems.sort((a, b) => {
+              const rank = {
+                requested: 0,
+                recommended: 1,
+                baseline: 2,
+                display: 3,
+              };
+              return rank[a[3]] - rank[b[3]];
+            });
+
             return (
               <div 
                 className={`projectListCard${highlights.size > 0 ? " projectListCard-highlighted" : ""}`} 
@@ -908,36 +969,50 @@ function ProjectListCards({ payload }) {
                 </div>
 
                 <div className="projectListCardGrid">
-                  <div className={highlights.has("owner_name") ? "highlighted" : ""}>
-                    담당자 {project.owner_name || "-"}
-                  </div>
-                  <div className={highlights.has("business_amount") ? "highlighted" : ""}>
-                    사업금액 {formatMoney(project.business_amount)}
-                  </div>
+                  {detailItems.map(([fieldKey, label, value, role]) => (
+                    <div
+                      key={fieldKey}
+                      className={[
+                        highlights.has(fieldKey) ? "highlighted" : "",
+                        role === "recommended" ? "projectListCardDetail-recommended" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {label} {value || "-"}
+                    </div>
+                  ))}
 
                   {installment ? (
                     <InstallmentInsightFields
                       project={project}
                       installment={installment}
                     />
-                  ) : visibleCollectionSchedules.length > 0 ? (
+                  ) : shouldShowCollectionSchedules && visibleCollectionSchedules.length > 0 ? (
                     visibleCollectionSchedules.map((item) => (
                       <div 
                         key={`${item.type}-${item.due_date}-${item.status}`}
                         className={highlights.has("collection_schedules") || highlights.has(`${item.type}_due_date`) ? "highlighted" : ""}
                       >
-                        {(item.label || getInstallmentLabels(item.type)?.name || item.type)} 예정{" "}
-                        {formatDate(item.due_date)} · {formatMoney(item.amount)}
+                        {(item.label || getInstallmentLabels(item.type)?.name || item.type)} 예정
+                        {" · "}
+                        {formatDate(item.due_date)}
+                        {" · "}
+                        {formatMoney(item.amount)}
                       </div>
                     ))
                   ) : (
                     <>
-                      <div className={highlights.has("proposal_due_date") ? "highlighted" : ""}>
-                        제안서 제출 {formatDate(project.proposal_due_date)}
-                      </div>
-                      <div className={highlights.has("contract_due_date") ? "highlighted" : ""}>
-                        계약예정 {formatDate(project.contract_due_date)}
-                      </div>
+                      {displayFieldSet.size === 0 && (
+                        <>
+                          <div className={highlights.has("proposal_due_date") ? "highlighted" : ""}>
+                            제안서 제출 {formatDate(project.proposal_due_date)}
+                          </div>
+                          <div className={highlights.has("contract_due_date") ? "highlighted" : ""}>
+                            계약예정일 {formatDate(project.contract_due_date)}
+                          </div>
+                        </>
+                      )}
                     </>
                   )}
                 </div>

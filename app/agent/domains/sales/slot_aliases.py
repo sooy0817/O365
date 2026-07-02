@@ -75,6 +75,28 @@ DATE_FIELD_BASIS_VALUES = {
     for item in DATE_BASIS_ALIASES
 }
 
+EXECUTABLE_DATE_FIELD_VALUES = frozenset(
+    {
+        "bid_due_date",
+        "proposal_due_date",
+        "contract_due_date",
+        "contract_date",
+        "start_due_date",
+        "project_end_date",
+        "advance_due_date",
+        "interim_due_date",
+        "balance_due_date",
+        "advance_collected_date",
+        "interim_collected_date",
+        "balance_collected_date",
+        "tax_invoice_date",
+    }
+)
+
+SEMANTIC_ONLY_DATE_BASIS_VALUES = frozenset(
+    field for field in DATE_FIELD_BASIS_VALUES if field not in EXECUTABLE_DATE_FIELD_VALUES
+)
+
 REQUESTED_FIELD_ALIASES: tuple[FieldAlias, ...] = (
     FieldAlias(
         field="business_amount",
@@ -123,6 +145,25 @@ def infer_date_basis_from_text(user_message: str) -> str | None:
             return item.field
 
     return None
+
+
+def is_executable_date_field(field: str | None) -> bool:
+    return str(field or "").strip() in EXECUTABLE_DATE_FIELD_VALUES
+
+
+def is_semantic_only_date_basis(field: str | None) -> bool:
+    return str(field or "").strip() in SEMANTIC_ONLY_DATE_BASIS_VALUES
+
+
+def classify_date_basis(field: str | None) -> str:
+    normalized = str(field or "").strip()
+    if not normalized:
+        return "none"
+    if normalized in EXECUTABLE_DATE_FIELD_VALUES:
+        return "schema_field"
+    if normalized in SEMANTIC_ONLY_DATE_BASIS_VALUES:
+        return "semantic_basis"
+    return "unknown"
 
 
 def date_basis_prompt_lines() -> str:

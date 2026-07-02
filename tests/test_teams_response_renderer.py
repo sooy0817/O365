@@ -98,6 +98,40 @@ class TeamsResponseRendererTests(unittest.TestCase):
         self.assertEqual(render_teams_response("안녕하세요"), "안녕하세요")
 
 
+    def test_sales_project_list_prefers_display_fields_and_highlights_requested_date(self):
+        rendered = render_teams_response(
+            {
+                "payload": {
+                    "type": "sales_project_list",
+                    "title": "?? ?? ??",
+                    "message": "?? ?? ?? 5????.",
+                    "data": {
+                        "count": 1,
+                        "projects": [
+                            {
+                                "project_name": "??????? ??? ??",
+                                "customer_name": "???????",
+                                "owner_name": "???",
+                                "contract_date": "2026-06-24",
+                                "contract_status": "??",
+                                "display_fields": [
+                                    "project_name",
+                                    "customer_name",
+                                    "contract_date",
+                                ],
+                                "highlight_fields": ["contract_date"],
+                            }
+                        ],
+                    },
+                }
+            }
+        )
+
+        self.assertIn("2026-06-24", rendered)
+        self.assertIn("**???: 2026-06-24**", rendered)
+        self.assertNotIn("???", rendered)
+
+
 class TeamsCommandRouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_bot_channel_renders_agent_json_to_string(self):
         agent = FakeAgent(

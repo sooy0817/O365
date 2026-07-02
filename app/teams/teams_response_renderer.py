@@ -364,64 +364,81 @@ def _render_sales_pipeline(payload: dict[str, Any]) -> str:
 def _append_sales_project(lines: list[str], project: dict[str, Any], index: int | None = None) -> None:
     prefix = f"{index}. " if index is not None else ""
     highlight_fields = set(project.get("highlight_fields") or [])
-    
+    display_fields = list(project.get("display_fields") or [])
+    display_set = set(display_fields)
+
     def _field_line(label: str, value: Any, field_key: str = "", is_money: bool = False) -> str:
+        if field_key and display_fields and field_key not in display_set:
+            return ""
+        if value in (None, ""):
+            return ""
         formatted = _money(value) if is_money else _value(value)
         if field_key and field_key in highlight_fields:
             return f"   - **{label}: {formatted}**"
         return f"   - {label}: {formatted}"
-    
-    lines.extend(
-        [
-            "",
-            f"{prefix}**{_value(project.get('project_name'), '사업명 미정')}**",
-            _field_line("고객사", project.get('customer_name', '미정'), "customer_name"),
-            _field_line("담당자", project.get('owner_name', '미정'), "owner_name"),
-            _field_line("단계/계약", f"{_value(project.get('sales_stage'))} / {_value(project.get('contract_status'))}", "sales_stage"),
-            _field_line("계약 예정", project.get('contract_due_date'), "contract_due_date"),
-            _field_line("입찰 마감", project.get('bid_due_date'), "bid_due_date"),
-            _field_line("제안서 제출", project.get('proposal_due_date'), "proposal_due_date"),
-            _field_line("프로젝트 종료", project.get('project_end_date'), "project_end_date"),
-            _field_line("사업금액", project.get('business_amount'), "business_amount", is_money=True),
-            f"   - 사업 ID: {_value(project.get('project_id'))}",
-        ]
-    )
-    optional_fields = (
-        ("부서", "department", False),
-        ("구분", "project_type", False),
-        ("산업군", "industry", False),
-        ("우선순위", "priority", False),
-        ("계약일", "contract_date", False),
-        ("지급조건", "payment_terms", False),
-        ("착수 예정", "start_due_date", False),
-        ("수금상태", "collection_status", False),
-        ("검수상태", "inspection_status", False),
-        ("세금계산서 발행일", "tax_invoice_date", False),
-    )
-    for label, key, is_money in optional_fields:
-        value = project.get(key)
-        if value in (None, ""):
-            continue
-        formatted = _money(value) if is_money else value
-        if key in highlight_fields:
-            lines.append(f"   - **{label}: {formatted}**")
-        else:
-            lines.append(f"   - {label}: {formatted}")
-    if project.get("memo"):
-        lines.append(f"   - 메모: {project['memo']}")
+
+    lines.extend(["", f"{prefix}**{_value(project.get('project_name'), '??? ??')}**"])
+
+    field_specs = [
+        ("???", "customer_name", False),
+        ("???", "owner_name", False),
+        ("???", "contract_date", False),
+        ("????", "contract_due_date", False),
+        ("?? ??", "bid_due_date", False),
+        ("??? ??", "proposal_due_date", False),
+        ("???? ??", "project_end_date", False),
+        ("????", "collection_status", False),
+        ("????", "contract_status", False),
+        ("????", "sales_stage", False),
+        ("??", "department", False),
+        ("????", "priority", False),
+        ("????", "business_amount", True),
+        ("?? ??", "start_due_date", False),
+        ("????", "inspection_status", False),
+        ("????", "payment_terms", False),
+        ("????? ???", "tax_invoice_date", False),
+        ("??", "project_type", False),
+    ]
+
+    if display_fields:
+        spec_by_key = {key: (label, money) for label, key, money in field_specs}
+        for field_key in display_fields:
+            if field_key in {"project_name", "project_id", "collection_schedules"}:
+                continue
+            spec = spec_by_key.get(field_key)
+            if spec is None:
+                continue
+            label, is_money = spec
+            line = _field_line(label, project.get(field_key), field_key, is_money)
+            if line:
+                lines.append(line)
+    else:
+        for label, key, is_money in field_specs:
+            line = _field_line(label, project.get(key), key, is_money)
+            if line:
+                lines.append(line)
+
+    if not display_fields or "project_id" in display_set:
+        lines.append(f"   - ?? ID: {_value(project.get('project_id'))}")
+    if project.get("memo") and (not display_fields or "memo" in display_set):
+        lines.append(f"   - ??: {project['memo']}")
     for schedule in project.get("matched_installments") or []:
-        label = schedule.get('label')
-        amount = _money(schedule.get('amount'))
-        due_date = _value(schedule.get('due_date'))
-        status = _value(schedule.get('status'))
-        schedule_type = schedule.get('type', '')
-        
+        label = schedule.get("label")
+        amount = _money(schedule.get("amount"))
+        due_date = _value(schedule.get("due_date"))
+        status = _value(schedule.get("status"))
+        schedule_type = schedule.get("type", "")
+
+        if display_fields and "collection_schedules" not in display_set and (
+            not schedule_type or f"{schedule_type}_due_date" not in display_set
+        ):
+            continue
         if schedule_type and f"{schedule_type}_due_date" in highlight_fields:
-            lines.append(f"   - **{label}**: {amount} · 예정 {due_date} · {status}")
+            lines.append(f"   - **{label}**: {amount} ? ?? {due_date} ? {status}")
         elif "collection_schedules" in highlight_fields:
-            lines.append(f"   - **{label}**: {amount} · 예정 {due_date} · {status}")
+            lines.append(f"   - **{label}**: {amount} ? ?? {due_date} ? {status}")
         else:
-            lines.append(f"   - **{label}**: {amount} · 예정 {due_date} · {status}")
+            lines.append(f"   - **{label}**: {amount} ? ?? {due_date} ? {status}")
 
 
 def _render_sales_collection_list(payload: dict[str, Any]) -> str:
