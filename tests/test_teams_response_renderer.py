@@ -111,7 +111,7 @@ class TeamsResponseRendererTests(unittest.TestCase):
                             {
                                 "project_name": "??????? ??? ??",
                                 "customer_name": "???????",
-                                "owner_name": "???",
+                                "owner_name": "Hidden Owner",
                                 "contract_date": "2026-06-24",
                                 "contract_status": "??",
                                 "display_fields": [
@@ -129,7 +129,40 @@ class TeamsResponseRendererTests(unittest.TestCase):
 
         self.assertIn("2026-06-24", rendered)
         self.assertIn("**???: 2026-06-24**", rendered)
-        self.assertNotIn("???", rendered)
+        self.assertNotIn("Hidden Owner", rendered)
+
+    def test_sales_project_list_uses_payload_display_fields_for_project_cards(self):
+        rendered = render_teams_response(
+            {
+                "payload": {
+                    "type": "sales_project_list",
+                    "title": "Project list",
+                    "data": {
+                        "count": 1,
+                        "display_fields": [
+                            "project_name",
+                            "customer_name",
+                            "business_amount",
+                        ],
+                        "highlight_fields": ["business_amount"],
+                        "projects": [
+                            {
+                                "project_name": "Proposal project",
+                                "customer_name": "Customer A",
+                                "owner_name": "Owner should be hidden",
+                                "business_amount": 120000000,
+                            }
+                        ],
+                    },
+                }
+            }
+        )
+
+        self.assertIn("Proposal project", rendered)
+        self.assertIn("Customer A", rendered)
+        self.assertIn("120,000,000", rendered)
+        self.assertIn("**", rendered)
+        self.assertNotIn("Owner should be hidden", rendered)
 
 
 class TeamsCommandRouterTests(unittest.IsolatedAsyncioTestCase):

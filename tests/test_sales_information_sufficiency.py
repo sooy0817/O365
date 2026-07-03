@@ -67,6 +67,49 @@ class SalesInformationSufficiencyTests(unittest.TestCase):
         self.assertTrue(descriptor.fields["expected_collection_amount"].available)
         self.assertEqual(descriptor.time_scope_applied["date_field"], "bid_due_date")
 
+    def test_summary_balance_amount_satisfies_balance_metric_requirement(self):
+        extractor = RequirementExtractor()
+        builder = ResultDescriptorBuilder()
+        evaluator = SufficiencyEvaluator()
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.SUMMARY,
+            intent=SalesExecutionIntent.SUMMARY,
+            response_mode=SalesResponseMode.SUMMARY,
+            arguments={"metric": "balance_amount", "aggregation": "sum"},
+            confidence=0.9,
+            reason="test",
+        )
+
+        requirement_spec = extractor.extract(
+            decision=decision,
+            intent_frame={"intent": "summary", "response_mode": "summary"},
+            slot_frame={"metric": "balance_amount"},
+            project_reference_frame={},
+        )
+        descriptor = builder.build(
+            structured={
+                "success": True,
+                "payload": {
+                    "type": "sales_summary",
+                    "data": {
+                        "total_balance_amount": 110,
+                        "total_projects": 2,
+                    },
+                },
+            },
+            query_arguments={},
+            tool_name="get_sales_summary",
+        )
+
+        sufficiency = evaluator.evaluate(
+            requirement_spec=requirement_spec,
+            result_descriptor=descriptor,
+        )
+
+        self.assertEqual(sufficiency.status, "sufficient")
+        self.assertTrue(sufficiency.sufficient)
+
     def test_sufficiency_evaluator_requests_row_retrieval_for_list_answer_on_summary_result(self):
         extractor = RequirementExtractor()
         builder = ResultDescriptorBuilder()

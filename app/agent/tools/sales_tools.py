@@ -668,7 +668,7 @@ def create_sales_tools(access_token: str):
         baseline_fields: list[str] | None = None,
         sort_field: str | None = None,
         sort_direction: str | None = None,
-        top: int = 10,
+        top: int | None = None,
     ) -> dict:
         """키워드와 구조화된 영업 필터를 함께 적용해 사업 목록을 조회한다."""
         result = service.query_sales_projects(

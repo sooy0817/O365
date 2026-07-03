@@ -3,21 +3,29 @@ import unittest
 from app.agent.domains.sales.clarification_answer_resolver import (
     SalesClarificationAnswerResolver,
 )
+from app.agent.domains.sales.capability_review import SalesCapabilityReview
 from app.agent.domains.sales.execution_validator import SalesExecutionValidator
 from app.agent.domains.sales.graph import SalesGraphRunner, SalesGraphState
 from app.agent.domains.sales.intent_correction import force_ranked_row_list_frame
 from app.agent.domains.sales.semantic_intent_planner import (
+    SalesMeaningFrame,
     SalesIntentPlan,
+    SalesSemanticIntentPlanner,
     canonicalize_sales_intent_plan,
 )
+from app.agent.domains.sales.schema_linker import SalesSchemaLinker
+from app.agent.domains.sales.temporal_interpreter import SalesTemporalInterpreter
 from app.agent.domains.sales.requirement_context import build_requirement_context
 from app.agent.domains.sales.required_slot_engine import SalesRequiredSlotEngine
+from app.agent.domains.sales.sales_slot_extractor import (
+    SalesSlotPlan,
+    normalize_sales_slot_plan,
+)
 from app.agent.domains.sales.tool_router import (
     SalesExecutionIntent,
     SalesExecutionPlan,
     SalesMetricSpec,
     SalesPlanStatus,
-    SalesQuestionResponseShape,
     SalesQuestionUnderstanding,
     SalesResponseMode,
     SalesToolName,
@@ -29,9 +37,11 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         class FakeRouter:
             async def understand(self, user_message, planning_context):
                 return SalesQuestionUnderstanding(
-                    response_shape=SalesQuestionResponseShape.PROJECT_FIELD_ANSWER,
-                    project_name_candidate="누리소프트 SI사업",
-                    requested_fields=["business_amount"],
+                    field_frame={
+                        "project_name_candidate": "누리소프트 SI사업",
+                        "fields": ["business_amount"],
+                    },
+                    operation_frame={"type": "field_lookup"},
                     confidence=0.91,
                     reason="특정 사업의 사업금액 질문",
                 )
@@ -53,11 +63,10 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNotNone(understood.understanding)
         self.assertEqual(
-            understood.understanding.response_shape,
-            SalesQuestionResponseShape.PROJECT_FIELD_ANSWER,
+            understood.understanding.field_frame["project_name_candidate"],
+            "누리소프트 SI사업",
         )
-        self.assertEqual(understood.understanding.project_name_candidate, "누리소프트 SI사업")
-        self.assertEqual(understood.understanding.requested_fields, ["business_amount"])
+        self.assertEqual(understood.understanding.field_frame["fields"], ["business_amount"])
 
     async def test_semantic_metric_frame_maps_collection_expected_amount_to_revenue_tool(self):
         runner = SalesGraphRunner(
@@ -72,7 +81,6 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
             planning_context={},
             tools=[],
             understanding=SalesQuestionUnderstanding(
-                response_shape=SalesQuestionResponseShape.DIRECT_METRIC_ANSWER,
                 metric=SalesMetricSpec(
                     category="collection",
                     target="expected_amount",
@@ -105,9 +113,11 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
             planning_context={},
             tools=[],
             understanding=SalesQuestionUnderstanding(
-                response_shape=SalesQuestionResponseShape.PROJECT_FIELD_ANSWER,
-                project_name_candidate="서울시설공단 사업",
-                requested_fields=["owner_name"],
+                field_frame={
+                    "project_name_candidate": "서울시설공단 사업",
+                    "fields": ["owner_name"],
+                },
+                operation_frame={"type": "field_lookup"},
                 confidence=0.88,
                 reason="특정 사업의 담당자를 묻는 단건 필드 조회 질문",
             ),
@@ -135,7 +145,6 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
             planning_context={},
             tools=[],
             understanding=SalesQuestionUnderstanding(
-                response_shape=SalesQuestionResponseShape.DIRECT_METRIC_ANSWER,
                 metric=SalesMetricSpec(
                     category="unknown",
                     target="unknown",
@@ -684,6 +693,7 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("date_basis_type", built.query_spec["arguments"])
         self.assertNotIn("needs_user_input", built.query_spec["arguments"])
         self.assertIn("display_fields", built.query_spec)
+
         self.assertIn("baseline_fields", built.query_spec)
         self.assertIn("recommended_fields", built.query_spec)
         self.assertIn("owner_name", built.query_spec["baseline_fields"])
@@ -693,6 +703,178 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("highlight_fields", built.query_spec)
         self.assertIn("contract_date", built.query_spec["highlight_fields"])
         self.assertNotIn("owner_name", built.query_spec["highlight_fields"])
+
+    async def test_semantic_intent_planner_retries_rate_limit_once(self):
+        class FakeRateLimitError(Exception):
+            pass
+
+        class FakeStructuredBuilder:
+            def __init__(self):
+                self.calls = 0
+
+            async def ainvoke(self, messages, config=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise FakeRateLimitError("Rate limit reached. Please try again in 1ms.")
+                return {
+                    "subject_frame": {"entity": "sales"},
+                    "operation_frame": {"type": "aggregate"},
+                    "aggregation_frame": {"function": "sum", "metric": "overdue_amount"},
+                    "confidence": 0.91,
+                    "reason": "The user asked for total overdue amount.",
+                }
+
+        class FakeLLM:
+            def __init__(self):
+                self.builder = FakeStructuredBuilder()
+
+            def with_structured_output(self, schema, method="function_calling"):
+                return self.builder
+
+        llm = FakeLLM()
+        planner = SalesSemanticIntentPlanner(llm)
+
+        planned = await planner.plan("total overdue as of today", {})
+
+        self.assertEqual(llm.builder.calls, 2)
+        self.assertEqual(planned.aggregation_frame["metric"], "overdue_amount")
+
+    async def test_replan_with_expansion_continues_on_rate_limit(self):
+        class FakeRateLimitError(Exception):
+            pass
+
+        class FakeStructuredBuilder:
+            async def ainvoke(self, messages, config=None):
+                raise FakeRateLimitError("Rate limit reached. Please try again in 1ms.")
+
+        class FakeLLM:
+            def with_structured_output(self, schema, method="function_calling"):
+                return FakeStructuredBuilder()
+
+        runner = SalesGraphRunner(
+            llm=FakeLLM(),
+            tool_router=None,
+            checkpointer=None,
+            prompt="",
+        )
+        state = SalesGraphState(
+            user_message="total overdue as of today",
+            thread_id="replan-rate-limit",
+            planning_context={},
+            tools=[],
+            intent_frame={
+                "intent": "summary",
+                "response_shape": "summary",
+                "response_mode": "summary",
+                "confidence": 0.8,
+                "reason": "Initial plan is executable.",
+                "needs_replan": True,
+            },
+            planner_critique={
+                "recommended_action": "replan_candidate",
+                "reasons": ["Resolved date field for collection_due_date is missing."],
+            },
+        )
+
+        replanned = await runner.replan_with_expansion(state)
+
+        self.assertEqual(replanned.intent_frame["intent"], "summary")
+        self.assertFalse(replanned.intent_frame["needs_replan"])
+        self.assertTrue(replanned.intent_frame["replan_failed"])
+        self.assertEqual(replanned.replan_attempts, 1)
+        self.assertEqual(replanned.planner_critique["recommended_action"], "continue")
+
+    async def test_build_query_spec_includes_sort_field_in_display_fields_with_reason(self):
+        class FakeStructuredBuilder:
+            async def ainvoke(self, messages, config=None):
+                return {"clarification_question": "unused"}
+
+        class FakeLLM:
+            def with_structured_output(self, schema, method="function_calling"):
+                return FakeStructuredBuilder()
+
+        runner = SalesGraphRunner(
+            llm=FakeLLM(),
+            tool_router=None,
+            checkpointer=None,
+            prompt="",
+        )
+        state = SalesGraphState(
+            user_message="다음주 제안 제출 예정 사업 중에서 사업금액 큰 순으로 정리해줘",
+            thread_id="sort-display-fields",
+            planning_context={},
+            tools=[],
+            decision=SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.QUERY,
+                intent=SalesExecutionIntent.PROJECT_LIST,
+                response_mode=SalesResponseMode.LIST,
+                arguments={
+                    "date_field": "proposal_due_date",
+                    "sort_field": "business_amount",
+                    "sort_direction": "desc",
+                    "period": "next_week",
+                },
+                confidence=0.9,
+                reason="test",
+            ),
+        )
+
+        built = await runner.build_query_spec(state)
+
+        self.assertIn("business_amount", built.query_spec["highlight_fields"])
+        self.assertIn("business_amount", built.query_spec["display_fields"])
+        self.assertEqual(
+            built.query_spec["field_selection_reasons"]["business_amount"]["source"],
+            "sort_field",
+        )
+        self.assertNotIn(
+            "field_selection_reasons",
+            built.query_spec["arguments"],
+        )
+
+    async def test_build_query_spec_shows_uncollected_installment_evidence_fields(self):
+        class FakeStructuredBuilder:
+            async def ainvoke(self, messages, config=None):
+                return {"clarification_question": "unused"}
+
+        class FakeLLM:
+            def with_structured_output(self, schema, method="function_calling"):
+                return FakeStructuredBuilder()
+
+        runner = SalesGraphRunner(
+            llm=FakeLLM(),
+            tool_router=None,
+            checkpointer=None,
+            prompt="",
+        )
+        state = SalesGraphState(
+            user_message="show uncollected balance projects",
+            thread_id="balance-uncollected-fields",
+            planning_context={},
+            tools=[],
+            decision=SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.QUERY,
+                intent=SalesExecutionIntent.PROJECT_LIST,
+                response_mode=SalesResponseMode.LIST,
+                arguments={
+                    "installment_type": "balance",
+                    "uncollected_only": True,
+                    "date_field": "balance_due_date",
+                    "date_to": "2026-07-02",
+                },
+                confidence=0.9,
+                reason="test",
+            ),
+        )
+
+        built = await runner.build_query_spec(state)
+
+        self.assertIn("balance_due_date", built.query_spec["highlight_fields"])
+        self.assertIn("balance_collected_date", built.query_spec["highlight_fields"])
+        self.assertIn("balance_amount", built.query_spec["highlight_fields"])
+        self.assertIn("balance_collected_date", built.query_spec["display_fields"])
 
     async def test_build_query_spec_adds_date_bundle_for_date_list_requests(self):
         class FakeStructuredBuilder:
@@ -831,6 +1013,462 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated.slot_frame["date_basis"], "contract_date")
         self.assertEqual(updated.slot_frame["top"], 5)
         self.assertEqual(updated.slot_frame["sort_direction"], "desc")
+
+    def test_overdue_collection_state_preserves_uncollected_filter(self):
+        normalized = normalize_sales_slot_plan(
+            "collection due date passed but still uncollected amount",
+            SalesSlotPlan(
+                filters={},
+                collection_state="overdue",
+                aggregation="sum",
+                metric="balance_amount",
+            ),
+        )
+
+        self.assertTrue(normalized.filters["uncollected_only"])
+
+    async def test_resolve_date_basis_derives_as_of_scope_for_overdue_collection(self):
+        class FakeStructuredBuilder:
+            async def ainvoke(self, messages, config=None):
+                return {"clarification_question": "unused"}
+
+        class FakeLLM:
+            def with_structured_output(self, schema, method="function_calling"):
+                return FakeStructuredBuilder()
+
+        runner = SalesGraphRunner(
+            llm=FakeLLM(),
+            tool_router=None,
+            checkpointer=None,
+            prompt="",
+        )
+        state = SalesGraphState(
+            user_message="today 기준으로 수금일이 지났는데 아직 수금전인 금액",
+            thread_id="overdue-balance-as-of",
+            planning_context={},
+            tools=[],
+            slot_frame={
+                "filters": {"uncollected_only": True},
+                "collection_state": "overdue",
+                "date_basis": "balance_due_date",
+                "temporal_scope": {},
+                "metric": "balance_amount",
+                "aggregation": "sum",
+            },
+        )
+
+        resolved = await runner.resolve_date_basis(state)
+
+        self.assertEqual(
+            resolved.date_basis_resolution["resolved_date_field"],
+            "balance_due_date",
+        )
+        self.assertIn("date_to", resolved.slot_frame["temporal_scope"])
+        self.assertNotIn("date_from", resolved.slot_frame["temporal_scope"])
+        self.assertEqual(
+            resolved.slot_frame["temporal_scope"]["inferred_from_collection_state"],
+            "overdue",
+        )
+
+        context = build_requirement_context(
+            user_message=resolved.user_message,
+            intent_frame={"response_shape": "project_list"},
+            slot_frame=resolved.slot_frame,
+            temporal_scope=resolved.slot_frame["temporal_scope"],
+            decision=None,
+        )
+
+        self.assertIsNone(SalesRequiredSlotEngine().evaluate(context))
+
+    async def test_clarified_collection_date_basis_keeps_original_overdue_constraints(self):
+        class FakeStructuredBuilder:
+            async def ainvoke(self, messages, config=None):
+                return {"clarification_question": "unused"}
+
+        class FakeLLM:
+            def with_structured_output(self, schema, method="function_calling"):
+                return FakeStructuredBuilder()
+
+        runner = SalesGraphRunner(
+            llm=FakeLLM(),
+            tool_router=None,
+            checkpointer=None,
+            prompt="",
+        )
+        state = SalesGraphState(
+            user_message="오늘 날짜 기준으로 수금일이 지났는데 아직 수금전인 금액을 알려줘",
+            thread_id="clarified-overdue-balance",
+            planning_context={
+                "clarification_context": {
+                    "expected_slot": "date_basis",
+                    "answer": "잔금 예정일",
+                    "arguments": {"date_field": "balance_due_date"},
+                }
+            },
+            tools=[],
+            slot_frame={
+                "filters": {"uncollected_only": True},
+                "collection_state": "overdue",
+                "temporal_scope": {},
+                "metric": "balance_amount",
+                "aggregation": "sum",
+            },
+        )
+
+        updated = await runner.apply_clarification_context(state)
+        resolved = await runner.resolve_date_basis(updated)
+
+        self.assertTrue(resolved.slot_frame["filters"]["uncollected_only"])
+        self.assertEqual(resolved.slot_frame["collection_state"], "overdue")
+        self.assertEqual(resolved.slot_frame["date_basis"], "balance_due_date")
+        self.assertEqual(resolved.slot_frame["filters"]["installment_type"], "balance")
+        self.assertEqual(resolved.slot_frame["metric"], "balance_amount")
+        self.assertEqual(resolved.slot_frame["aggregation"], "sum")
+        self.assertIn("date_to", resolved.slot_frame["temporal_scope"])
+
+        context = build_requirement_context(
+            user_message=resolved.user_message,
+            intent_frame={"response_shape": "project_list"},
+            slot_frame=resolved.slot_frame,
+            temporal_scope=resolved.slot_frame["temporal_scope"],
+            decision=None,
+        )
+
+        self.assertIsNone(SalesRequiredSlotEngine().evaluate(context))
+
+    def test_unknown_intent_with_complete_amount_slots_maps_to_summary(self):
+        plan = SalesGraphRunner._execution_plan_from_semantic_frame(
+            {
+                "intent": "unknown",
+                "response_shape": "unknown",
+                "response_mode": "clarification",
+                "filters": {
+                    "installment_type": "balance",
+                    "uncollected_only": True,
+                },
+                "temporal_scope": {"date_to": "2026-07-03"},
+                "date_basis": "balance_due_date",
+                "date_basis_resolution": {
+                    "resolved_date_field": "balance_due_date",
+                    "needs_user_input": False,
+                },
+                "aggregation": "sum",
+                "metric": "balance_amount",
+            }
+        )
+
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan.tool_name, SalesToolName.SUMMARY)
+        self.assertEqual(plan.intent, SalesExecutionIntent.SUMMARY)
+        self.assertEqual(plan.arguments["metric"], "balance_amount")
+
+    async def test_canonical_semantic_state_prevents_generic_intent_clarification(self):
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+
+        state = SalesGraphState(
+            user_message="오늘 기준 잔금일이 지났는데 아직 수금전인 금액",
+            thread_id="canonical-summary-recovery",
+            planning_context={},
+            tools=[],
+            intent_frame={
+                "intent": "clarification",
+                "response_shape": "unknown",
+                "response_mode": "clarification",
+                "ambiguities": ["intent"],
+            },
+            slot_frame={
+                "filters": {
+                    "installment_type": "balance",
+                    "uncollected_only": True,
+                },
+                "collection_state": "overdue",
+                "metric": "balance_amount",
+                "aggregation": "sum",
+                "date_basis": "balance_due_date",
+                "temporal_scope": {"date_to": "2026-07-03"},
+            },
+            temporal_frame={"needs_clarification": False},
+            date_basis_resolution={
+                "resolved_date_field": "balance_due_date",
+                "needs_user_input": False,
+            },
+        )
+
+        updated = await runner.build_clarification_if_needed(state)
+
+        self.assertEqual(updated.semantic_frame["intent"], "summary")
+        self.assertEqual(updated.semantic_frame["response_mode"], "summary")
+        self.assertEqual(updated.semantic_frame["ambiguities"], [])
+        self.assertTrue(updated.semantic_frame["semantic_recovered"])
+
+    def test_last_query_context_falls_back_to_summary_decision(self):
+        state = SalesGraphState(
+            user_message="total overdue balance amount",
+            thread_id="summary-context",
+            planning_context={},
+            tools=[],
+            decision=SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.SUMMARY,
+                intent=SalesExecutionIntent.SUMMARY,
+                response_mode=SalesResponseMode.SUMMARY,
+                arguments={
+                    "installment_type": "balance",
+                    "uncollected_only": True,
+                    "date_field": "balance_due_date",
+                    "date_to": "2026-07-03",
+                    "metric": "balance_amount",
+                    "aggregation": "sum",
+                },
+                confidence=0.9,
+                reason="test",
+            ),
+        )
+
+        context = SalesGraphRunner._last_query_context_from_state(state)
+
+        self.assertEqual(context["tool_name"], SalesToolName.SUMMARY.value)
+        self.assertEqual(context["intent"], SalesExecutionIntent.SUMMARY.value)
+        self.assertEqual(context["arguments"]["date_field"], "balance_due_date")
+        self.assertTrue(context["arguments"]["uncollected_only"])
+
+    async def test_followup_canonical_state_promotes_previous_scope_to_project_list(self):
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+        previous_arguments = {
+            "installment_type": "balance",
+            "uncollected_only": True,
+            "date_field": "balance_due_date",
+            "date_to": "2026-07-03",
+            "metric": "balance_amount",
+            "aggregation": "sum",
+        }
+        state = SalesGraphState(
+            user_message="이거 어떤어떤 사업이 해당되는지 알 수 있어?",
+            thread_id="followup-project-list",
+            planning_context={
+                "previous_query_context": {
+                    "tool_name": SalesToolName.SUMMARY.value,
+                    "intent": SalesExecutionIntent.SUMMARY.value,
+                    "response_mode": SalesResponseMode.SUMMARY.value,
+                    "arguments": previous_arguments,
+                }
+            },
+            tools=[],
+            intent_frame={
+                "intent": "unknown",
+                "response_shape": "unknown",
+                "response_mode": "clarification",
+                "ambiguities": ["intent"],
+            },
+            slot_frame={
+                "continue_previous_scope": True,
+                "filters": {},
+                "temporal_scope": {},
+            },
+            temporal_frame={"needs_clarification": False},
+            date_basis_resolution={"needs_user_input": False},
+        )
+
+        updated = await runner.build_clarification_if_needed(state)
+        plan = SalesGraphRunner._execution_plan_from_semantic_frame(
+            updated.semantic_frame
+        )
+
+        self.assertEqual(updated.semantic_frame["intent"], "project_list")
+        self.assertEqual(updated.semantic_frame["response_mode"], "list")
+        self.assertTrue(updated.semantic_frame["continue_previous_scope"])
+        self.assertEqual(plan.tool_name, SalesToolName.QUERY)
+        self.assertEqual(plan.intent, SalesExecutionIntent.PROJECT_LIST)
+        self.assertTrue(plan.continue_previous_scope)
+
+    async def test_merge_previous_scope_inherits_summary_arguments_for_list_followup(self):
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+        previous_arguments = {
+            "installment_type": "balance",
+            "uncollected_only": True,
+            "date_field": "balance_due_date",
+            "date_to": "2026-07-03",
+            "metric": "balance_amount",
+            "aggregation": "sum",
+        }
+        state = SalesGraphState(
+            user_message="이거 어떤어떤 사업이 해당되는지 알 수 있어?",
+            thread_id="followup-merge",
+            planning_context={
+                "previous_query_context": {
+                    "tool_name": SalesToolName.SUMMARY.value,
+                    "intent": SalesExecutionIntent.SUMMARY.value,
+                    "response_mode": SalesResponseMode.SUMMARY.value,
+                    "arguments": previous_arguments,
+                }
+            },
+            tools=[],
+            decision=SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.QUERY,
+                intent=SalesExecutionIntent.PROJECT_LIST,
+                response_mode=SalesResponseMode.LIST,
+                arguments={},
+                confidence=0.9,
+                reason="test",
+                continue_previous_scope=True,
+            ),
+        )
+
+        merged = await runner.merge_previous_scope(state)
+
+        self.assertEqual(
+            merged.decision.arguments["date_field"],
+            "balance_due_date",
+        )
+        self.assertTrue(merged.decision.arguments["uncollected_only"])
+        self.assertEqual(merged.decision.arguments["installment_type"], "balance")
+
+    async def test_capability_review_fast_paths_followup_previous_scope_project_list(self):
+        class FailingCapabilityReviewer:
+            async def review(self, **kwargs):
+                raise AssertionError("capability reviewer should not be called")
+
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+        runner.capability_reviewer = FailingCapabilityReviewer()
+        previous_arguments = {
+            "installment_type": "balance",
+            "uncollected_only": True,
+            "date_field": "balance_due_date",
+            "date_to": "2026-07-03",
+            "metric": "balance_amount",
+            "aggregation": "sum",
+        }
+        state = SalesGraphState(
+            user_message="이거 어떤어떤 사업이 해당되는지 알 수 있어?",
+            thread_id="followup-capability-fast-path",
+            planning_context={
+                "previous_query_context": {
+                    "tool_name": SalesToolName.SUMMARY.value,
+                    "intent": SalesExecutionIntent.SUMMARY.value,
+                    "response_mode": SalesResponseMode.SUMMARY.value,
+                    "arguments": previous_arguments,
+                }
+            },
+            tools=[],
+            intent_frame={
+                "intent": "unknown",
+                "response_shape": "unknown",
+                "response_mode": "clarification",
+                "ambiguities": ["intent"],
+            },
+            slot_frame={
+                "continue_previous_scope": True,
+                "filters": {},
+                "temporal_scope": {},
+            },
+            temporal_frame={"needs_clarification": False},
+            date_basis_resolution={"needs_user_input": False},
+        )
+
+        reviewed = await runner.review_capability(state)
+
+        self.assertTrue(reviewed.capability_review["fast_path"])
+        self.assertEqual(reviewed.capability_review["status"], "single")
+        self.assertEqual(reviewed.semantic_state["intent"], "project_list")
+
+    async def test_capability_review_fast_paths_supported_summary_without_llm(self):
+        class FailingCapabilityReviewer:
+            async def review(self, **kwargs):
+                raise AssertionError("capability reviewer should not be called")
+
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+        runner.capability_reviewer = FailingCapabilityReviewer()
+
+        state = SalesGraphState(
+            user_message="total overdue amount",
+            thread_id="capability-fast-path",
+            planning_context={},
+            tools=[],
+            intent_frame={
+                "intent": "summary",
+                "response_shape": "summary",
+                "response_mode": "summary",
+                "aggregation_frame": {"function": "sum", "metric": "overdue_amount"},
+                "confidence": 0.8,
+            },
+            slot_frame={"metric": "overdue_amount", "temporal_scope": {}},
+            date_basis_resolution={"needs_user_input": False},
+        )
+
+        reviewed = await runner.review_capability(state)
+
+        self.assertTrue(reviewed.capability_review["fast_path"])
+        self.assertEqual(reviewed.capability_review["status"], "single")
+
+    async def test_capability_review_fast_paths_complete_amount_slots_with_unknown_intent(self):
+        class FailingCapabilityReviewer:
+            async def review(self, **kwargs):
+                raise AssertionError("capability reviewer should not be called")
+
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+        runner.capability_reviewer = FailingCapabilityReviewer()
+
+        state = SalesGraphState(
+            user_message="uncollected balance amount",
+            thread_id="capability-amount-slots-fast-path",
+            planning_context={},
+            tools=[],
+            intent_frame={
+                "intent": "unknown",
+                "response_shape": "unknown",
+                "response_mode": "clarification",
+                "confidence": 0.5,
+            },
+            slot_frame={
+                "filters": {"installment_type": "balance", "uncollected_only": True},
+                "metric": "balance_amount",
+                "aggregation": "sum",
+                "date_basis": "balance_due_date",
+                "temporal_scope": {"date_to": "2026-07-03"},
+            },
+            date_basis_resolution={
+                "resolved_date_field": "balance_due_date",
+                "needs_user_input": False,
+            },
+        )
+
+        reviewed = await runner.review_capability(state)
+
+        self.assertTrue(reviewed.capability_review["fast_path"])
+        self.assertEqual(reviewed.capability_review["status"], "single")
+
+    async def test_semantic_critique_skips_llm_after_capability_fast_path(self):
+        class FailingPlanCritic:
+            async def critique(self, **kwargs):
+                raise AssertionError("plan critic should not be called")
+
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+        runner.plan_critic = FailingPlanCritic()
+
+        state = SalesGraphState(
+            user_message="total overdue amount",
+            thread_id="critique-fast-path",
+            planning_context={},
+            tools=[],
+            intent_frame={
+                "intent": "summary",
+                "response_shape": "summary",
+                "response_mode": "summary",
+                "aggregation_frame": {"function": "sum", "metric": "overdue_amount"},
+                "confidence": 0.8,
+            },
+            slot_frame={"metric": "overdue_amount", "temporal_scope": {}},
+            temporal_frame={"needs_clarification": False},
+            capability_review={"status": "single", "fast_path": True},
+            date_basis_resolution={"needs_user_input": False},
+        )
+
+        critiqued = await runner.critique_semantic_plan(state)
+
+        self.assertTrue(critiqued.planner_critique["fast_path"])
+        self.assertEqual(critiqued.planner_critique["recommended_action"], "continue")
+        self.assertFalse(critiqued.intent_frame["needs_replan"])
 
     def test_intent_understanding_frame_feeds_event_ranking_and_as_of_slots(self):
         slot_frame = SalesGraphRunner._merge_intent_understanding_into_slot_frame(
@@ -971,6 +1609,31 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(canonical.subject_frame["entity"], "project")
         self.assertEqual(canonical.subject_frame["granularity"], "row")
         self.assertEqual(canonical.operation_frame["type"], "sort")
+
+    def test_meaning_frame_normalizes_null_frames_from_structured_output(self):
+        frame = SalesMeaningFrame.model_validate(
+            {
+                "subject_frame": {"entity": "project", "granularity": "row"},
+                "operation_frame": {"type": "list"},
+                "event_frame": {},
+                "ordering_frame": None,
+                "grouping_frame": None,
+                "aggregation_frame": None,
+                "ranking_frame": None,
+                "temporal_semantics": {},
+                "field_frame": None,
+                "interpretation": "List overdue collection projects.",
+                "ambiguities": [],
+                "confidence": 0.8,
+                "reason": "The user asked for overdue collection projects.",
+            }
+        )
+
+        self.assertEqual(frame.ordering_frame, {})
+        self.assertEqual(frame.grouping_frame, {})
+        self.assertEqual(frame.aggregation_frame, {})
+        self.assertEqual(frame.ranking_frame, {})
+        self.assertEqual(frame.field_frame, {})
 
     async def test_apply_clarification_context_clears_period_when_date_bound_is_confirmed(self):
         class FakeStructuredBuilder:
@@ -1146,6 +1809,33 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated.slot_frame["temporal_scope"]["date_to"], "2026-07-01")
         self.assertNotIn("date_from", updated.slot_frame["temporal_scope"])
 
+    async def test_temporal_interpreter_resolves_planned_all_time_scope(self):
+        class FakeStructuredBuilder:
+            async def ainvoke(self, messages, config=None):
+                return {
+                    "status": "resolved",
+                    "scope_type": "all_time",
+                    "raw_expression": "all records",
+                    "display_label": "All time",
+                    "confidence": 0.95,
+                    "reason": "The user asked for the complete list without a date limit.",
+                }
+
+        class FakeLLM:
+            def with_structured_output(self, schema, method="function_calling"):
+                return FakeStructuredBuilder()
+
+        interpreted = await SalesTemporalInterpreter(FakeLLM()).interpret(
+            user_message="show the full list",
+            planning_context={},
+            temporal_scope={},
+            temporal_hint="show the full list",
+        )
+
+        self.assertFalse(interpreted["needs_clarification"])
+        self.assertTrue(interpreted["temporal_scope"]["all_time"])
+        self.assertEqual(interpreted["temporal_scope"]["period_label"], "All time")
+
     async def test_resolve_clarification_answer_treats_list_scope_current_bound_as_temporal(self):
         resolver = SalesClarificationAnswerResolver(llm=None)
 
@@ -1159,6 +1849,180 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolved.get("date_to"), resolved.get("date_to"))
         self.assertIn("date_to", resolved)
         self.assertNotIn("date_from", resolved)
+
+    async def test_resolve_clarification_answer_accepts_planned_all_time_scope(self):
+        class FakeStructuredBuilder:
+            async def ainvoke(self, messages, config=None):
+                return {
+                    "status": "resolved",
+                    "scope_type": "all_time",
+                    "raw_expression": "show all",
+                    "display_label": "All time",
+                    "confidence": 0.95,
+                    "reason": "The user selected the full available period.",
+                }
+
+        class FakeLLM:
+            def with_structured_output(self, schema, method="function_calling"):
+                return FakeStructuredBuilder()
+
+        resolver = SalesClarificationAnswerResolver(llm=FakeLLM())
+
+        resolved = await resolver.resolve(
+            expected_slot="list_scope",
+            user_message="show all",
+            planning_context={},
+            base_arguments={"date_basis": "advance_due_date"},
+        )
+
+        self.assertTrue(resolved["all_time"])
+        self.assertEqual(resolved["period_label"], "All time")
+
+    async def test_resolve_clarification_answer_accepts_all_time_without_llm(self):
+        resolver = SalesClarificationAnswerResolver(llm=None)
+
+        resolved = await resolver.resolve(
+            expected_slot="temporal",
+            user_message="\uc804\uccb4",
+            planning_context={},
+            base_arguments={"metric": "business_amount"},
+        )
+
+        self.assertTrue(resolved["all_time"])
+        self.assertEqual(resolved["period_label"], "\uc804\uccb4 \uae30\uac04")
+
+    def test_clarification_response_infers_temporal_expected_slot(self):
+        decision = SalesExecutionPlan(
+            status=SalesPlanStatus.NEEDS_CLARIFICATION,
+            tool_name=SalesToolName.QUERY,
+            intent=SalesExecutionIntent.PROJECT_LIST,
+            response_mode=SalesResponseMode.LIST,
+            arguments={"metric": "business_amount"},
+            clarification_question="Which period?",
+            missing_information=["temporal scope or date basis"],
+        )
+
+        response = SalesGraphRunner._clarification_response("question", decision)
+
+        pending = response["payload"]["data"]["pending_clarification"]
+        self.assertEqual(pending["expected_slot"], "temporal")
+
+    def test_schema_linker_keeps_candidates_as_evidence(self):
+        linked = SalesSchemaLinker().link("\uc9c0\uae08 \ucd1d \uc794\uae08\uc561\uc774 \uc5bc\ub9c8\uc57c?")
+
+        self.assertEqual(linked["primary"]["field"], "balance_amount")
+        self.assertEqual(linked["primary"]["binding"], "evidence_only")
+
+    def test_schema_linking_reconciles_conflicting_amount_metric(self):
+        reconciled = SalesGraphRunner._reconcile_schema_linking(
+            {
+                "response_shape": "summary",
+                "intent": "summary",
+                "response_mode": "summary",
+                "aggregation_frame": {"function": "sum", "metric": "business_amount"},
+            },
+            SalesSchemaLinker().link("\uc9c0\uae08 \ucd1d \uc794\uae08\uc561\uc774 \uc5bc\ub9c8\uc57c?"),
+        )
+
+        self.assertEqual(reconciled["aggregation_frame"]["metric"], "balance_amount")
+        self.assertEqual(reconciled["aggregation_frame"]["original_metric"], "business_amount")
+
+    def test_schema_linking_promotes_total_amount_field_to_summary(self):
+        canonical = canonicalize_sales_intent_plan(
+            {
+                "subject_frame": {"entity": "project", "granularity": "row"},
+                "operation_frame": {"type": "list"},
+                "field_frame": {
+                    "project_name_candidate": None,
+                    "fields": ["balance_amount"],
+                },
+                "confidence": 0.0,
+                "reason": "The user asks for total balance amount.",
+            }
+        ).model_dump()
+
+        reconciled = SalesGraphRunner._reconcile_schema_linking(
+            canonical,
+            SalesSchemaLinker().link("\uc9c0\uae08 \ucd1d \uc794\uae08\uc561\uc774 \uc5bc\ub9c8\ub098 \ub418\ub294\uc9c0 \uc54c\ub824\uc918"),
+        )
+
+        self.assertEqual(reconciled["response_shape"], "summary")
+        self.assertEqual(reconciled["aggregation_frame"]["metric"], "balance_amount")
+        self.assertEqual(reconciled["aggregation_frame"]["function"], "sum")
+        self.assertTrue(reconciled["aggregation_frame"]["schema_promoted"])
+
+    def test_all_time_summary_metric_does_not_need_date_basis_clarification(self):
+        state = SalesGraphState(
+            user_message="\uc9c0\uae08 \ucd1d \uc794\uae08\uc561\uc774 \uc5bc\ub9c8\ub098 \ub418\ub294\uc9c0 \uc54c\ub824\uc918",
+            thread_id="all-time-balance",
+            planning_context={},
+            tools=[],
+            intent_frame={"intent": "summary"},
+            slot_frame={
+                "metric": "balance_amount",
+                "temporal_scope": {"all_time": True, "period_label": "\uc804\uccb4 \uae30\uac04"},
+            },
+        )
+
+        self.assertTrue(SalesGraphRunner._is_all_time_summary_metric(state))
+        self.assertTrue(
+            SalesGraphRunner._mentions_date_basis_gap(
+                ["date basis for the balance amount calculation"]
+            )
+        )
+
+    async def test_capability_review_keeps_supported_balance_due_project_list_executable(self):
+        class FakeCapabilityReviewer:
+            async def review(self, **kwargs):
+                return SalesCapabilityReview(
+                    status="unsupported",
+                    strategy="unsupported",
+                    confidence=0.82,
+                    reason=(
+                        "The request cannot be handled because there is no specific "
+                        "tool available to query projects based on balance due date directly."
+                    ),
+                )
+
+        runner = SalesGraphRunner.__new__(SalesGraphRunner)
+        runner.capability_reviewer = FakeCapabilityReviewer()
+
+        state = SalesGraphState(
+            user_message="잔금예정일이 오늘 전이고 수금상태가 연체인 사업 목록 보여줘",
+            thread_id="balance-due-overdue",
+            planning_context={},
+            tools=[],
+            intent_frame={
+                "intent": "project_list",
+                "response_mode": "list",
+                "date_basis": "balance_due_date",
+                "filters": {"collection_status": "연체"},
+            },
+            slot_frame={
+                "filters": {"collection_status": "연체"},
+                "temporal_scope": {
+                    "date_from": "2026-01-01",
+                    "date_to": "2026-07-01",
+                },
+                "date_basis": "balance_due_date",
+            },
+            date_basis_resolution={
+                "resolution_mode": "direct_column",
+                "resolved_date_field": "balance_due_date",
+                "needs_user_input": False,
+            },
+            temporal_frame={
+                "temporal_scope": {
+                    "date_from": "2026-01-01",
+                    "date_to": "2026-07-01",
+                }
+            },
+        )
+
+        reviewed = await runner.review_capability(state)
+
+        self.assertEqual(reviewed.capability_review["status"], "single")
+        self.assertEqual(reviewed.capability_review["strategy"], "standard_execution")
 
     def test_required_slot_engine_treats_recent_project_list_as_missing_scope(self):
         engine = SalesRequiredSlotEngine()
@@ -1181,6 +2045,46 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNotNone(result)
         self.assertEqual(result.primary_slot, "list_scope")
+
+    def test_required_slot_engine_accepts_all_time_as_list_scope(self):
+        engine = SalesRequiredSlotEngine()
+        context = build_requirement_context(
+            user_message="show recent projects",
+            intent_frame={"response_shape": "project_list"},
+            slot_frame={
+                "filters": {"contract_status": "done"},
+                "temporal_scope": {"all_time": True, "period_label": "All time"},
+                "requested_fields": [],
+                "top": 5,
+                "sort_direction": "desc",
+                "date_basis": "contract_date",
+            },
+            temporal_scope={"all_time": True, "period_label": "All time"},
+            decision=None,
+        )
+
+        result = engine.evaluate(context)
+
+        self.assertIsNone(result)
+
+    def test_required_slot_engine_accepts_collection_state_as_list_scope(self):
+        engine = SalesRequiredSlotEngine()
+        context = build_requirement_context(
+            user_message="현재 수금 연체 사업들 보여줘",
+            intent_frame={"response_shape": "project_list"},
+            slot_frame={
+                "filters": {},
+                "temporal_scope": {},
+                "requested_fields": [],
+                "collection_state": "overdue",
+            },
+            temporal_scope={},
+            decision=None,
+        )
+
+        result = engine.evaluate(context)
+
+        self.assertIsNone(result)
 
     def test_execution_validator_clarifies_recent_without_temporal_scope(self):
         validator = SalesExecutionValidator()
@@ -1205,6 +2109,50 @@ class SalesGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(validated.status, SalesPlanStatus.NEEDS_CLARIFICATION)
         self.assertIn("temporal scope", " ".join(validated.missing_information))
+
+    def test_execution_validator_keeps_ready_for_all_time_latest_query(self):
+        validator = SalesExecutionValidator()
+        plan = SalesExecutionPlan(
+            status=SalesPlanStatus.READY,
+            tool_name=SalesToolName.QUERY,
+            intent=SalesExecutionIntent.PROJECT_LIST,
+            response_mode=SalesResponseMode.LIST,
+            arguments={
+                "all_time": True,
+                "period_label": "All time",
+                "date_field": "contract_date",
+                "sort_direction": "desc",
+                "top": 5,
+            },
+            confidence=0.9,
+            reason="test",
+        )
+
+        validated = validator.validate(
+            plan,
+            user_message="show recent projects",
+        )
+
+        self.assertEqual(validated.status, SalesPlanStatus.READY)
+        self.assertTrue(validated.arguments["all_time"])
+        self.assertNotIn("date_from", validated.arguments)
+        self.assertNotIn("date_to", validated.arguments)
+
+    def test_query_argument_sanitizer_drops_all_time_before_tool_call(self):
+        sanitized = SalesGraphRunner._sanitize_tool_arguments(
+            SalesToolName.QUERY,
+            {
+                "all_time": True,
+                "period_label": "All time",
+                "date_field": "advance_due_date",
+                "installment_type": "advance",
+                "uncollected_only": True,
+            },
+        )
+
+        self.assertNotIn("all_time", sanitized)
+        self.assertNotIn("period_label", sanitized)
+        self.assertEqual(sanitized["date_field"], "advance_due_date")
 
     def test_execution_validator_keeps_ready_for_today_bound_latest_query(self):
         validator = SalesExecutionValidator()

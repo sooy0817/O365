@@ -74,6 +74,9 @@ class SufficiencyDecision(BaseModel):
 
 METRIC_FIELD_ALIASES = {
     "business_amount": "business_amount",
+    "advance_amount": "advance_amount",
+    "interim_amount": "interim_amount",
+    "balance_amount": "balance_amount",
     "collection_amount": "expected_collection_amount",
     "expected_collection_amount": "expected_collection_amount",
     "uncollected_amount": "uncollected_amount",
@@ -82,6 +85,9 @@ METRIC_FIELD_ALIASES = {
 
 SUMMARY_DATA_FIELD_ALIASES = {
     "total_business_amount": "business_amount",
+    "total_advance_amount": "advance_amount",
+    "total_interim_amount": "interim_amount",
+    "total_balance_amount": "balance_amount",
     "total_expected_collection_amount": "expected_collection_amount",
     "total_uncollected_amount": "uncollected_amount",
     "total_overdue_amount": "overdue_amount",

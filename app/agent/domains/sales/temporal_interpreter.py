@@ -11,6 +11,7 @@ from app.observability.langfuse_tracing import get_langchain_config
 
 class SalesTemporalInterpretation(BaseModel):
     status: Literal["resolved", "needs_clarification", "not_provided"]
+    scope_type: Literal["date_range", "all_time"] | None = None
     raw_expression: str | None = None
     date_from: str | None = None
     date_to: str | None = None
@@ -42,6 +43,7 @@ def build_sales_temporal_prompt(
 - 사용자 질문에서 기간 표현을 해석한다.
 - 표현이 다양하더라도 사용자의 의도를 보존한다.
 - 해석에 성공하면 반드시 절대 날짜 범위(date_from/date_to)를 YYYY-MM-DD 형식으로 준다.
+- 사용자가 기간 제한 없이 전체/모든 목록/전체 리스트/전체 기간을 원한다는 의미라면 status="resolved", scope_type="all_time"으로 둔다. 이때 date_from/date_to는 비운다.
 - display_label은 반드시 "YYYY-MM-DD부터 YYYY-MM-DD까지" 형식으로 만든다.
 - 기간 정보가 아예 없으면 status="not_provided"로 둔다.
 - 표현이 모호하거나 여러 해석이 가능하면 status="needs_clarification"으로 두고 clarification_question을 만든다.
@@ -86,6 +88,23 @@ class SalesTemporalInterpreter:
         }
         if not user_message.strip() and not scope and not temporal_hint:
             return self._empty_result()
+
+        weekday_scope = self.resolver.resolve(
+            {"raw_expression": temporal_hint or user_message}
+        )
+        if any(
+            weekday_scope.get(key) not in (None, "", [])
+            for key in ("date_from", "date_to", "period", "within_days", "all_time")
+        ):
+            return {
+                "temporal_scope": weekday_scope,
+                "raw_expression": temporal_hint or user_message,
+                "display_label": weekday_scope.get("period_label"),
+                "confidence": 1.0,
+                "reason": "Resolved a weekday-based temporal expression deterministically.",
+                "needs_clarification": False,
+                "clarification_question": None,
+            }
 
         input_payload = {
             "user_message": user_message,
@@ -148,6 +167,21 @@ class SalesTemporalInterpreter:
                     interpretation.clarification_question
                     or "어느 기간을 기준으로 볼까요?"
                 ),
+            }
+
+        if interpretation.scope_type == "all_time":
+            label = interpretation.display_label or "전체 기간"
+            return {
+                "temporal_scope": {
+                    "all_time": True,
+                    "period_label": label,
+                },
+                "raw_expression": interpretation.raw_expression,
+                "display_label": label,
+                "confidence": interpretation.confidence,
+                "reason": interpretation.reason,
+                "needs_clarification": False,
+                "clarification_question": None,
             }
 
         normalized_scope = self.resolver.resolve(

@@ -770,29 +770,6 @@ class O365Orchestrator:
             pending=pending,
         )
 
-    async def _resolve_sales_free_text_clarification(
-        self,
-        *,
-        user_message: str,
-        pending: PendingClarification,
-        base_arguments: dict[str, Any],
-    ) -> dict[str, Any]:
-        try:
-            from app.agent.domains.sales.clarification_answer_resolver import (
-                SalesClarificationAnswerResolver,
-            )
-
-            sales_llm = getattr(self.sales_agent, "llm", None)
-            return await SalesClarificationAnswerResolver(sales_llm).resolve(
-                expected_slot=pending.expected_slot,
-                user_message=user_message,
-                planning_context=pending.slot_metadata,
-                base_arguments=base_arguments,
-            )
-        except Exception as error:
-            print("[Sales Clarification Answer Resolver Error]", repr(error))
-            return {}
-
     @staticmethod
     def _looks_like_new_request_during_clarification(
         *,
@@ -837,6 +814,29 @@ class O365Orchestrator:
             )
         )
         return has_sales_subject and has_request_action
+
+    async def _resolve_sales_free_text_clarification(
+        self,
+        *,
+        user_message: str,
+        pending: PendingClarification,
+        base_arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        try:
+            from app.agent.domains.sales.clarification_answer_resolver import (
+                SalesClarificationAnswerResolver,
+            )
+
+            sales_llm = getattr(self.sales_agent, "llm", None)
+            return await SalesClarificationAnswerResolver(sales_llm).resolve(
+                expected_slot=pending.expected_slot,
+                user_message=user_message,
+                planning_context=pending.slot_metadata,
+                base_arguments=base_arguments,
+            )
+        except Exception as error:
+            print("[Sales Clarification Answer Resolver Error]", repr(error))
+            return {}
 
     async def _build_route_clarification_response(
         self,

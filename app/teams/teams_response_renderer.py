@@ -361,19 +361,25 @@ def _render_sales_pipeline(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _append_sales_project(lines: list[str], project: dict[str, Any], index: int | None = None) -> None:
+def _append_sales_project(
+    lines: list[str],
+    project: dict[str, Any],
+    index: int | None = None,
+    display_fields: list[str] | None = None,
+    highlight_fields: list[str] | None = None,
+) -> None:
     prefix = f"{index}. " if index is not None else ""
-    highlight_fields = set(project.get("highlight_fields") or [])
-    display_fields = list(project.get("display_fields") or [])
-    display_set = set(display_fields)
+    effective_highlight_fields = set(project.get("highlight_fields") or highlight_fields or [])
+    effective_display_fields = list(project.get("display_fields") or display_fields or [])
+    display_set = set(effective_display_fields)
 
     def _field_line(label: str, value: Any, field_key: str = "", is_money: bool = False) -> str:
-        if field_key and display_fields and field_key not in display_set:
+        if field_key and effective_display_fields and field_key not in display_set:
             return ""
         if value in (None, ""):
             return ""
         formatted = _money(value) if is_money else _value(value)
-        if field_key and field_key in highlight_fields:
+        if field_key and field_key in effective_highlight_fields:
             return f"   - **{label}: {formatted}**"
         return f"   - {label}: {formatted}"
 
@@ -400,9 +406,9 @@ def _append_sales_project(lines: list[str], project: dict[str, Any], index: int 
         ("??", "project_type", False),
     ]
 
-    if display_fields:
+    if effective_display_fields:
         spec_by_key = {key: (label, money) for label, key, money in field_specs}
-        for field_key in display_fields:
+        for field_key in effective_display_fields:
             if field_key in {"project_name", "project_id", "collection_schedules"}:
                 continue
             spec = spec_by_key.get(field_key)
@@ -418,9 +424,9 @@ def _append_sales_project(lines: list[str], project: dict[str, Any], index: int 
             if line:
                 lines.append(line)
 
-    if not display_fields or "project_id" in display_set:
+    if not effective_display_fields or "project_id" in display_set:
         lines.append(f"   - ?? ID: {_value(project.get('project_id'))}")
-    if project.get("memo") and (not display_fields or "memo" in display_set):
+    if project.get("memo") and (not effective_display_fields or "memo" in display_set):
         lines.append(f"   - ??: {project['memo']}")
     for schedule in project.get("matched_installments") or []:
         label = schedule.get("label")
@@ -429,13 +435,13 @@ def _append_sales_project(lines: list[str], project: dict[str, Any], index: int 
         status = _value(schedule.get("status"))
         schedule_type = schedule.get("type", "")
 
-        if display_fields and "collection_schedules" not in display_set and (
+        if effective_display_fields and "collection_schedules" not in display_set and (
             not schedule_type or f"{schedule_type}_due_date" not in display_set
         ):
             continue
-        if schedule_type and f"{schedule_type}_due_date" in highlight_fields:
+        if schedule_type and f"{schedule_type}_due_date" in effective_highlight_fields:
             lines.append(f"   - **{label}**: {amount} ? ?? {due_date} ? {status}")
-        elif "collection_schedules" in highlight_fields:
+        elif "collection_schedules" in effective_highlight_fields:
             lines.append(f"   - **{label}**: {amount} ? ?? {due_date} ? {status}")
         else:
             lines.append(f"   - **{label}**: {amount} ? ?? {due_date} ? {status}")
@@ -505,6 +511,8 @@ def _render_sales_group_summary(payload: dict[str, Any]) -> str:
 def _render_sales_project_list(payload: dict[str, Any]) -> str:
     data = payload.get("data") or {}
     projects = data.get("projects") or []
+    display_fields = list(data.get("display_fields") or payload.get("display_fields") or [])
+    highlight_fields = list(data.get("highlight_fields") or payload.get("highlight_fields") or [])
     lines = [f"**📋 {_title(payload, '영업 사업 목록')}**"]
     if payload.get("message"):
         lines.extend(["", str(payload["message"])])
@@ -516,7 +524,13 @@ def _render_sales_project_list(payload: dict[str, Any]) -> str:
         lines.extend(["", "조건에 해당하는 사업이 없습니다."])
         return "\n".join(lines)
     for index, project in enumerate(projects[:MAX_ITEMS], start=1):
-        _append_sales_project(lines, project, index)
+        _append_sales_project(
+            lines,
+            project,
+            index,
+            display_fields=display_fields,
+            highlight_fields=highlight_fields,
+        )
     _append_truncation(lines, len(projects))
     return "\n".join(lines)
 

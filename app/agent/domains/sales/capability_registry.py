@@ -1,31 +1,38 @@
 from typing import Any
 
+from app.sales.sales_service import SUMMARY_METRIC_DEFINITIONS
 
-SUMMARY_COMPOSABLE_METRICS: dict[str, dict[str, str]] = {
-    "expected_collection_amount": {
-        "payload_key": "total_expected_collection_amount",
-        "label": "예정 수금액",
-        "definition": (
-            "Unpaid installment amount whose due_date falls within the requested temporal scope. "
-            "If no temporal scope is provided, includes all unpaid scheduled installments with a due date."
-        ),
-    },
-    "uncollected_amount": {
-        "payload_key": "total_uncollected_amount",
-        "label": "미수금",
-        "definition": "All unpaid installment amounts across filtered projects, regardless of due date.",
-    },
-    "overdue_amount": {
-        "payload_key": "total_overdue_amount",
-        "label": "연체 금액",
-        "definition": "Unpaid installment amount whose due_date is before today.",
-    },
-    "business_amount": {
-        "payload_key": "total_business_amount",
-        "label": "사업 금액",
-        "definition": "Sum of business_amount across filtered projects.",
-    },
+
+SUMMARY_METRIC_LABELS = {
+    "business_amount": "사업 금액",
+    "advance_amount": "선금액",
+    "interim_amount": "중도금액",
+    "balance_amount": "잔금액",
+    "uncollected_amount": "미수금",
+    "expected_collection_amount": "예정 수금액",
+    "overdue_amount": "연체 금액",
 }
+
+
+def _metric_id_from_payload_key(payload_key: str) -> str:
+    if payload_key.startswith("total_"):
+        return payload_key.removeprefix("total_")
+    return payload_key
+
+
+def _build_summary_composable_metrics() -> dict[str, dict[str, str]]:
+    metrics: dict[str, dict[str, str]] = {}
+    for payload_key, definition in SUMMARY_METRIC_DEFINITIONS.items():
+        metric_id = _metric_id_from_payload_key(payload_key)
+        metrics[metric_id] = {
+            "payload_key": payload_key,
+            "label": SUMMARY_METRIC_LABELS.get(metric_id, metric_id),
+            "definition": definition,
+        }
+    return metrics
+
+
+SUMMARY_COMPOSABLE_METRICS: dict[str, dict[str, str]] = _build_summary_composable_metrics()
 
 
 SALES_CAPABILITY_REGISTRY: list[dict[str, Any]] = [
@@ -40,7 +47,7 @@ SALES_CAPABILITY_REGISTRY: list[dict[str, Any]] = [
         "provides_metrics": sorted(SUMMARY_COMPOSABLE_METRICS.keys()),
         "description": (
             "Aggregated sales summary over a filtered scope. "
-            "Can provide business amount, expected collection amount, uncollected amount, and overdue amount."
+            "Can provide the metrics declared by SalesService.SUMMARY_METRIC_DEFINITIONS."
         ),
     },
     {

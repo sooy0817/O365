@@ -48,7 +48,7 @@ def normalize_sales_slot_plan(
     filters = dict(plan.filters or {})
     collection_state = getattr(plan, "collection_state", None)
 
-    if collection_state in {"unpaid", "uncollected"}:
+    if collection_state in {"unpaid", "uncollected", "overdue"}:
         filters["uncollected_only"] = True
 
     plan.temporal_scope["date_basis_type"] = classify_date_basis(plan.date_basis)

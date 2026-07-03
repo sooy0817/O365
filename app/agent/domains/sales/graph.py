@@ -8,8 +8,21 @@ from langgraph.prebuilt import create_react_agent
 
 from app.agent.domains.sales.execution_validator import SalesExecutionValidator
 from app.agent.domains.sales.capability_registry import SUMMARY_COMPOSABLE_METRICS
-from app.agent.domains.sales.capability_review import SalesCapabilityReviewer
+from app.agent.domains.sales.capability_review import (
+    SalesCapabilityReview,
+    SalesCapabilityReviewer,
+)
+from app.agent.domains.sales.canonical_frame_reducer import (
+    build_canonical_sales_frame,
+)
+from app.agent.domains.sales.execution_plan_builder import (
+    build_execution_plan_from_semantic_frame,
+    has_executable_amount_summary,
+)
+from app.agent.domains.sales.schema_linker import SalesSchemaLinker
 from app.agent.domains.sales.semantic_intent_planner import (
+    canonicalize_sales_intent_plan,
+    is_rate_limit_error,
     SalesSemanticIntentPlanner,
     SalesSemanticPlanCritic,
 )
@@ -41,6 +54,14 @@ from app.agent.domains.sales.slot_aliases import (
     normalize_requested_field,
     normalize_requested_fields,
 )
+from app.agent.domains.sales.sales_semantic_policy import (
+    amount_metric_for_installment,
+    collection_filters_for_state,
+    resolve_date_field_binding,
+)
+from app.agent.domains.sales.sales_semantics import (
+    is_uncollected_state,
+)
 from app.agent.contracts import ClarificationOption
 from app.agent.domains.sales.execution_plan import (
     SalesExecutionIntent,
@@ -55,7 +76,7 @@ from app.observability.langfuse_tracing import get_langchain_config, trace_step
 
 
 NO_PREVIOUS_SCOPE_MERGE_TOOLS = {
-    "get_sales_summary",
+    SalesToolName.SUMMARY,
 }
 
 EXECUTION_DATE_FIELDS = {
@@ -128,6 +149,9 @@ class SalesGraphState:
     thread_id: str
     planning_context: dict[str, Any]
     tools: list[object]
+    meaning_frame: dict[str, Any] = field(default_factory=dict)
+    schema_frame: dict[str, Any] = field(default_factory=dict)
+    semantic_state: dict[str, Any] = field(default_factory=dict)
     semantic_frame: dict[str, Any] = field(default_factory=dict)
     intent_frame: dict[str, Any] = field(default_factory=dict)
     slot_frame: dict[str, Any] = field(default_factory=dict)
@@ -188,6 +212,7 @@ class SalesGraphRunner:
         self.result_descriptor_builder = ResultDescriptorBuilder()
         self.sufficiency_evaluator = SufficiencyEvaluator()
         self.temporal_resolver = SalesTemporalResolver()
+        self.schema_linker = SalesSchemaLinker()
         self.temporal_interpreter = SalesTemporalInterpreter(
             llm,
             resolver=self.temporal_resolver,
@@ -223,7 +248,9 @@ class SalesGraphRunner:
     def _build_graph(self):
         builder = StateGraph(SalesGraphState, input_schema=SalesGraphInput)
         builder.add_node("ingest_context", self.ingest_context)
+        builder.add_node("link_schema", self.link_schema)
         builder.add_node("understand_question", self.understand_question)
+        builder.add_node("canonicalize_semantic_intent", self.canonicalize_semantic_intent)
         builder.add_node("extract_sales_slots", self.extract_sales_slots)
         builder.add_node("apply_clarification_context", self.apply_clarification_context)
         builder.add_node("detect_project_reference", self.detect_project_reference)
@@ -264,8 +291,10 @@ class SalesGraphRunner:
         builder.add_node("finalize_state_response", self.finalize_state_response)
 
         builder.add_edge(START, "ingest_context")
-        builder.add_edge("ingest_context", "understand_question")
-        builder.add_edge("understand_question", "extract_sales_slots")
+        builder.add_edge("ingest_context", "link_schema")
+        builder.add_edge("link_schema", "understand_question")
+        builder.add_edge("understand_question", "canonicalize_semantic_intent")
+        builder.add_edge("canonicalize_semantic_intent", "extract_sales_slots")
         builder.add_edge("extract_sales_slots", "apply_clarification_context")
         builder.add_edge("apply_clarification_context", "detect_project_reference")
         builder.add_edge("detect_project_reference", "interpret_temporal_scope")
@@ -407,6 +436,11 @@ class SalesGraphRunner:
     async def build_clarification_response(self, state: SalesGraphState) -> SalesGraphState:
         with trace_step(
             name="sales-check-plan",
+            input_data={
+                "decision_status": state.decision.status.value if state.decision else None,
+                "decision_reason": state.decision.reason if state.decision else None,
+                "requirement_spec": dict(state.requirement_spec or {}),
+            },
             metadata={
                 "component": "sales-graph-branch",
                 "thread_id": state.thread_id,
@@ -431,6 +465,12 @@ class SalesGraphRunner:
     async def build_unsupported_response(self, state: SalesGraphState) -> SalesGraphState:
         with trace_step(
             name="sales-check-plan",
+            input_data={
+                "decision_status": state.decision.status.value if state.decision else None,
+                "decision_reason": state.decision.reason if state.decision else None,
+                "requirement_spec": dict(state.requirement_spec or {}),
+                "capability_review": dict(state.capability_review or {}),
+            },
             metadata={
                 "component": "sales-graph-branch",
                 "thread_id": state.thread_id,
@@ -443,7 +483,7 @@ class SalesGraphRunner:
                 "success": False,
                 "payload": {
                     "type": "text",
-                    "title": "?꾩옱 泥섎━?섍린 ?대젮???붿껌",
+                    "title": "현재 처리하기 어려운 요청",
                     "message": state.decision.reason if state.decision else None,
                     "data": {},
                 },
@@ -739,25 +779,143 @@ class SalesGraphRunner:
             )
             return state
 
+    async def link_schema(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-link-schema",
+            input_data={"message": state.user_message},
+            metadata={
+                "component": "sales-schema-linker",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "schema-linker"],
+        ) as trace:
+            state.schema_frame = self.schema_linker.link(
+                state.user_message,
+                state.planning_context,
+            )
+            state.planning_context = {
+                **dict(state.planning_context or {}),
+                "schema_linking": state.schema_frame,
+            }
+            trace.update(output=state.schema_frame)
+        return state
+
     async def understand_question(self, state: SalesGraphState) -> SalesGraphState:
         with trace_step(
             name="sales-understand-question",
             input_data={"message": state.user_message},
             metadata={
-                "component": "sales-intent-planner",
+                "component": "sales-question-understanding",
                 "thread_id": state.thread_id,
             },
-            tags=["sales", "intent-planner"],
+            tags=["sales", "understanding"],
         ) as trace:
-            intent_plan = await self.intent_planner.plan(
+            meaning_frame = await self.intent_planner.plan(
                 state.user_message,
                 state.planning_context,
             )
 
+            state.meaning_frame = meaning_frame.model_dump()
+            trace.update(output=state.meaning_frame)
+
+        return state
+
+    async def canonicalize_semantic_intent(self, state: SalesGraphState) -> SalesGraphState:
+        with trace_step(
+            name="sales-canonicalize-semantic-intent",
+            input_data={"meaning_frame": dict(state.meaning_frame or {})},
+            metadata={
+                "component": "sales-semantic-canonicalizer",
+                "thread_id": state.thread_id,
+            },
+            tags=["sales", "semantic-canonicalizer"],
+        ) as trace:
+            intent_plan = canonicalize_sales_intent_plan(state.meaning_frame or {})
             state.intent_frame = intent_plan.model_dump()
+            state.intent_frame = self._reconcile_schema_linking(
+                state.intent_frame,
+                state.schema_frame,
+            )
             trace.update(output=state.intent_frame)
 
         return state
+
+    @staticmethod
+    def _reconcile_schema_linking(
+        intent_frame: dict[str, Any],
+        schema_frame: dict[str, Any],
+    ) -> dict[str, Any]:
+        reconciled = dict(intent_frame or {})
+        candidates = list((schema_frame or {}).get("candidates") or [])
+        strong_amounts = [
+            candidate
+            for candidate in candidates
+            if candidate.get("kind") == "amount"
+            and float(candidate.get("confidence") or 0) >= 0.9
+            and candidate.get("field")
+        ]
+        if not strong_amounts:
+            if schema_frame:
+                reconciled["schema_linking"] = schema_frame
+            return reconciled
+
+        amount = strong_amounts[0]
+        field = amount.get("field")
+        metric = amount.get("metric") or field
+        operation_hints = dict((schema_frame or {}).get("operation_hints") or {})
+        has_aggregate_hint = operation_hints.get("aggregate") is True
+
+        aggregation_frame = dict(reconciled.get("aggregation_frame") or {})
+        field_frame = dict(reconciled.get("field_frame") or {})
+        fields = list(field_frame.get("fields") or field_frame.get("requested_fields") or [])
+        has_project_target = any(
+            field_frame.get(key) not in (None, "", [])
+            for key in ("project_name", "project_name_candidate", "project_id")
+        )
+        if has_aggregate_hint and not has_project_target and field:
+            original_metric = aggregation_frame.get("metric")
+            if original_metric not in (None, "", [], metric):
+                aggregation_frame["original_metric"] = original_metric
+            aggregation_frame.setdefault("function", operation_hints.get("aggregation") or "sum")
+            aggregation_frame["metric"] = metric
+            aggregation_frame["schema_promoted"] = True
+            aggregation_frame["schema_promote_reason"] = (
+                "Aggregate wording with an amount field means a summary metric, not a single project field."
+            )
+            reconciled["aggregation_frame"] = aggregation_frame
+            reconciled["operation_frame"] = {"type": "aggregate"}
+            reconciled["subject_frame"] = {"entity": "project", "granularity": "summary"}
+            reconciled["response_shape"] = "summary"
+            reconciled["intent"] = "summary"
+            reconciled["response_mode"] = "summary"
+            if fields:
+                field_frame["fields"] = []
+                field_frame["schema_promoted"] = True
+                reconciled["field_frame"] = field_frame
+
+        if aggregation_frame.get("metric") not in (None, "", [], metric):
+            aggregation_frame["original_metric"] = aggregation_frame.get("metric")
+            aggregation_frame["metric"] = metric
+            aggregation_frame["schema_reconciled"] = True
+            aggregation_frame["schema_reconcile_reason"] = (
+                "Strong schema evidence from the user phrase points to a different amount field."
+            )
+            reconciled["aggregation_frame"] = aggregation_frame
+
+        ordering_frame = dict(reconciled.get("ordering_frame") or {})
+        if ordering_frame.get("field") == "business_amount" and field != "business_amount":
+            ordering_frame["original_field"] = ordering_frame.get("field")
+            ordering_frame["field"] = field
+            ordering_frame["schema_reconciled"] = True
+            reconciled["ordering_frame"] = ordering_frame
+
+        if fields and "business_amount" in fields and field != "business_amount":
+            field_frame["fields"] = [field if item == "business_amount" else item for item in fields]
+            field_frame["schema_reconciled"] = True
+            reconciled["field_frame"] = field_frame
+
+        reconciled["schema_linking"] = schema_frame
+        return reconciled
 
 
     async def extract_sales_slots(self, state: SalesGraphState) -> SalesGraphState:
@@ -835,6 +993,17 @@ class SalesGraphRunner:
         if sort_field not in (None, "", []) and slot_frame.get("sort_field") in (None, "", []):
             slot_frame["sort_field"] = sort_field
 
+        aggregation_frame = dict(intent_frame.get("aggregation_frame") or {})
+        aggregation_metric = aggregation_frame.get("metric") or aggregation_frame.get("measure")
+        aggregation_function = aggregation_frame.get("function") or aggregation_frame.get("aggregation")
+        if aggregation_metric not in (None, "", []) and slot_frame.get("metric") in (None, "", []):
+            slot_frame["metric"] = aggregation_metric
+        if aggregation_function not in (None, "", []) and slot_frame.get("aggregation") in (None, "", []):
+            slot_frame["aggregation"] = aggregation_function
+        if aggregation_frame.get("schema_reconciled"):
+            slot_frame["schema_reconciled"] = True
+            slot_frame["schema_reconcile_reason"] = aggregation_frame.get("schema_reconcile_reason")
+
         temporal_semantics = dict(intent_frame.get("temporal_semantics") or {})
         temporal_kind = str(temporal_semantics.get("kind") or "").strip().casefold()
         if temporal_kind == "as_of":
@@ -851,7 +1020,7 @@ class SalesGraphRunner:
                 if temporal_semantics.get("label") not in (None, "", []):
                     temporal_scope["period_label"] = temporal_semantics.get("label")
         elif temporal_kind == "range":
-            for key in ("date_from", "date_to", "period", "within_days", "period_label"):
+            for key in ("date_from", "date_to", "period", "within_days", "period_label", "all_time"):
                 value = temporal_semantics.get(key)
                 if value not in (None, "", []) and temporal_scope.get(key) in (None, "", []):
                     temporal_scope[key] = value
@@ -886,7 +1055,7 @@ class SalesGraphRunner:
             "project_id",
             "project_name",
         }
-        temporal_keys = {"date_from", "date_to", "period", "within_days", "period_label"}
+        temporal_keys = {"date_from", "date_to", "period", "within_days", "period_label", "all_time"}
         slot_keys = {
             "group_by",
             "group_date_field",
@@ -918,14 +1087,34 @@ class SalesGraphRunner:
                         )
                     ):
                         temporal_scope.pop("date_from", None)
+                elif key == "all_time":
+                    temporal_scope.pop("date_from", None)
+                    temporal_scope.pop("date_to", None)
+                    temporal_scope.pop("period", None)
+                    temporal_scope.pop("within_days", None)
                 elif key in {"period", "within_days"}:
                     temporal_scope.pop("date_from", None)
                     temporal_scope.pop("date_to", None)
                 temporal_scope[key] = value
             elif key == "date_field":
                 slot_frame["date_basis"] = value
+                installment_type, _ = resolve_date_field_binding(value)
+                if installment_type is not None and is_uncollected_state(
+                    slot_frame.get("collection_state")
+                ):
+                    filters.setdefault("installment_type", installment_type.value)
+                    if slot_frame.get("metric") in (None, "", [], "collection_amount"):
+                        slot_frame["metric"] = amount_metric_for_installment(
+                            installment_type.value
+                        )
+                    if slot_frame.get("aggregation") in (None, "", []):
+                        slot_frame["aggregation"] = "sum"
             elif key in slot_keys:
                 slot_frame[key] = value
+
+        collection_filters = collection_filters_for_state(slot_frame.get("collection_state"))
+        for key, value in collection_filters.items():
+            filters.setdefault(key, value)
 
         expected_slot = str(clarification.get("expected_slot") or "").strip()
         clarification_answer = str(clarification.get("answer") or "").strip()
@@ -1022,7 +1211,7 @@ class SalesGraphRunner:
             expected_slot in {"temporal", "list_scope"}
             and any(
                 temporal_scope.get(key) not in (None, "", [])
-                for key in ("period", "date_from", "date_to", "within_days")
+                for key in ("period", "date_from", "date_to", "within_days", "all_time")
             )
         )
         with trace_step(
@@ -1072,6 +1261,7 @@ class SalesGraphRunner:
                     "date_from": resolved.get("date_from"),
                     "date_to": resolved.get("date_to"),
                     "period_label": resolved.get("period_label"),
+                    "all_time": resolved.get("all_time"),
                     "temporal_scope": resolved,
                 }
             )
@@ -1161,12 +1351,51 @@ class SalesGraphRunner:
                 )
 
             temporal_scope["date_basis_type"] = date_basis_type
+            temporal_scope = self._apply_collection_temporal_defaults(
+                slot_frame,
+                temporal_scope,
+                resolution,
+            )
             slot_frame["temporal_scope"] = temporal_scope
             slot_frame["date_basis_resolution"] = resolution
             state.slot_frame = slot_frame
             state.date_basis_resolution = resolution
             trace.update(output=resolution)
         return state
+
+    def _apply_collection_temporal_defaults(
+        self,
+        slot_frame: dict[str, Any],
+        temporal_scope: dict[str, Any],
+        date_basis_resolution: dict[str, Any],
+    ) -> dict[str, Any]:
+        updated = dict(temporal_scope or {})
+        if any(
+            updated.get(key) not in (None, "", [], False)
+            for key in ("date_from", "date_to", "period", "within_days", "all_time")
+        ):
+            return updated
+
+        collection_state = str(slot_frame.get("collection_state") or "").strip()
+        has_uncollected_filter = bool(
+            (slot_frame.get("filters") or {}).get("uncollected_only")
+        )
+        has_date_basis = any(
+            value not in (None, "", [])
+            for value in (
+                slot_frame.get("date_basis"),
+                date_basis_resolution.get("resolved_date_field"),
+                date_basis_resolution.get("preferred_tool"),
+            )
+        )
+        if collection_state != "overdue" or not has_uncollected_filter or not has_date_basis:
+            return updated
+
+        today = self.temporal_resolver._today().isoformat()
+        updated["date_to"] = today
+        updated["period_label"] = f"~{today}"
+        updated["inferred_from_collection_state"] = "overdue"
+        return updated
 
     async def review_capability(self, state: SalesGraphState) -> SalesGraphState:
         evidence = {
@@ -1189,14 +1418,223 @@ class SalesGraphRunner:
             },
             tags=["sales", "capability", "review"],
         ) as trace:
+            state.semantic_state = self._build_canonical_semantic_state(state)
+            deterministic_review = self._deterministic_capability_review(state)
+            if deterministic_review is not None:
+                state.capability_review = deterministic_review.model_dump()
+                state.capability_review["fast_path"] = True
+                trace.update(output=state.capability_review)
+                return state
+
             review = await self.capability_reviewer.review(
                 user_message=state.user_message,
                 planning_context=state.planning_context,
                 evidence=evidence,
             )
+            if self._is_all_time_summary_metric(state) and self._mentions_date_basis_gap(
+                list(review.missing_information or []) + [review.reason]
+            ):
+                review.status = "single"
+                review.strategy = "standard_execution"
+                review.missing_information = []
+                review.clarification_question = None
+                review.reason = (
+                    "The user requested an all-time aggregate amount, so no date "
+                    "basis is required before executing the summary."
+                )
+            if (
+                review.status == "needs_clarification"
+                and self._is_current_snapshot_summary_amount_metric(state)
+                and self._mentions_basis_or_metric_gap(
+                    list(review.missing_information or []) + [review.reason]
+                )
+            ):
+                review.status = "single"
+                review.strategy = "standard_execution"
+                review.missing_information = []
+                review.clarification_question = None
+                review.reason = (
+                    "The user already specified the aggregate amount metric, and no "
+                    "date-scoped filter requires an additional basis."
+                )
+            if (
+                review.status == "unsupported"
+                and self._is_supported_standard_project_list(state)
+            ):
+                review.status = "single"
+                review.strategy = "standard_execution"
+                review.missing_information = []
+                review.clarification_question = None
+                review.reason = (
+                    "The request can be executed as a standard project list query "
+                    "using the resolved schema fields and filters."
+                )
             state.capability_review = review.model_dump()
             trace.update(output=state.capability_review)
         return state
+
+    def _deterministic_capability_review(
+        self,
+        state: SalesGraphState,
+    ) -> SalesCapabilityReview | None:
+        semantic_state = dict(state.semantic_state or {})
+        intent_frame = {**dict(state.intent_frame or {}), **semantic_state}
+        slot_frame = {**dict(state.slot_frame or {}), **semantic_state}
+        date_basis_resolution = dict(state.date_basis_resolution or {})
+
+        if date_basis_resolution.get("needs_user_input"):
+            return None
+
+        intent = str(intent_frame.get("intent") or "").strip()
+        response_shape = str(intent_frame.get("response_shape") or "").strip()
+        response_mode = str(intent_frame.get("response_mode") or "").strip()
+        aggregation_frame = dict(intent_frame.get("aggregation_frame") or {})
+        field_frame = dict(intent_frame.get("field_frame") or {})
+        metric = str(
+            slot_frame.get("metric")
+            or aggregation_frame.get("metric")
+            or aggregation_frame.get("measure")
+            or ""
+        ).strip()
+
+        has_amount_summary_slots = SalesGraphRunner._has_executable_amount_summary(
+            {
+                "metric": metric,
+                "aggregation": (
+                    slot_frame.get("aggregation")
+                    or aggregation_frame.get("function")
+                    or aggregation_frame.get("aggregation")
+                ),
+            }
+        )
+
+        if (
+            intent == "summary"
+            or response_shape == "summary"
+            or response_mode == "summary"
+            or has_amount_summary_slots
+        ):
+            if metric in SUMMARY_COMPOSABLE_METRICS or metric.endswith("_amount"):
+                return SalesCapabilityReview(
+                    status="single",
+                    strategy="standard_execution",
+                    confidence=max(float(intent_frame.get("confidence") or 0.0), 0.85),
+                    reason="The summary request matches declared sales summary capabilities.",
+                )
+
+        if self._is_supported_standard_project_list(state):
+            return SalesCapabilityReview(
+                status="single",
+                strategy="standard_execution",
+                confidence=max(float(intent_frame.get("confidence") or 0.0), 0.85),
+                reason="The project list request has supported filters and date scope.",
+            )
+
+        if intent == "group_summary" or response_shape == "group_summary":
+            group_by = slot_frame.get("group_by") or intent_frame.get("group_by")
+            if group_by not in (None, "", []):
+                return SalesCapabilityReview(
+                    status="single",
+                    strategy="standard_execution",
+                    confidence=max(float(intent_frame.get("confidence") or 0.0), 0.85),
+                    reason="The group summary request has a supported grouping dimension.",
+                )
+
+        if intent == "project_field" or response_shape == "project_field":
+            project_name = (
+                slot_frame.get("project_name_candidate")
+                or field_frame.get("project_name")
+                or field_frame.get("project_name_candidate")
+            )
+            requested_fields = (
+                slot_frame.get("requested_fields")
+                or field_frame.get("fields")
+                or field_frame.get("requested_fields")
+            )
+            if project_name not in (None, "", []) and requested_fields:
+                return SalesCapabilityReview(
+                    status="single",
+                    strategy="standard_execution",
+                    confidence=max(float(intent_frame.get("confidence") or 0.0), 0.85),
+                    reason="The project field request has both a target project and requested fields.",
+                )
+
+        return None
+
+    @staticmethod
+    def _is_supported_standard_project_list(state: SalesGraphState) -> bool:
+        semantic_state = dict(state.semantic_state or {})
+        intent_frame = {**dict(state.intent_frame or {}), **semantic_state}
+        slot_frame = {**dict(state.slot_frame or {}), **semantic_state}
+        filters = dict(
+            semantic_state.get("filters")
+            or intent_frame.get("filters")
+            or slot_frame.get("filters")
+            or {}
+        )
+        temporal_scope = dict(
+            semantic_state.get("temporal_scope")
+            or intent_frame.get("temporal_scope")
+            or slot_frame.get("temporal_scope")
+            or {}
+        )
+        date_basis_resolution = dict(state.date_basis_resolution or {})
+
+        intent = intent_frame.get("intent")
+        response_mode = intent_frame.get("response_mode") or intent_frame.get("answer_mode")
+        if intent != "project_list" and response_mode != "list":
+            return False
+
+        if date_basis_resolution.get("needs_user_input"):
+            return False
+
+        resolved_date_field = date_basis_resolution.get("resolved_date_field")
+        date_basis = intent_frame.get("date_basis") or slot_frame.get("date_basis")
+        date_field = resolved_date_field or temporal_scope.get("date_field") or date_basis
+        if date_field not in (None, "", []) and date_field not in EXECUTION_DATE_FIELDS:
+            return False
+
+        previous_arguments = dict(
+            (state.planning_context or {})
+            .get("previous_query_context", {})
+            .get("arguments")
+            or {}
+        )
+        has_previous_scope = bool(
+            intent_frame.get("continue_previous_scope") is True
+            and previous_arguments
+        )
+        supported_filter_fields = {
+            "keyword",
+            "sales_stage",
+            "contract_status",
+            "collection_status",
+            "inspection_status",
+            "owner_name",
+            "department",
+            "priority",
+            "installment_type",
+            "uncollected_only",
+            "business_amount_min",
+            "business_amount_max",
+        }
+        unsupported_filters = [
+            field for field, value in filters.items()
+            if value not in (None, "", []) and field not in supported_filter_fields
+        ]
+        if unsupported_filters:
+            return False
+
+        has_supported_scope = bool(
+            filters
+            or date_field
+            or any(
+                temporal_scope.get(key) not in (None, "", [])
+                for key in ("date_from", "date_to", "period", "within_days", "all_time")
+            )
+            or has_previous_scope
+        )
+        return has_supported_scope
 
     async def critique_semantic_plan(self, state: SalesGraphState) -> SalesGraphState:
         intent_frame = dict(state.intent_frame or {})
@@ -1239,6 +1677,33 @@ class SalesGraphRunner:
             },
             tags=["sales", "planner", "critique"],
         ) as trace:
+            if self._can_skip_semantic_critique(state):
+                state.relation_hypotheses = []
+                state.planner_critique = {
+                    "recommended_action": "continue",
+                    "reasons": [
+                        "Capability review accepted the complete semantic plan deterministically."
+                    ],
+                    "confidence": max(float(intent_frame.get("confidence") or 0.0), 0.85),
+                    "project_reference_mode": reference_mode,
+                    "project_reference_phrase": raw_project_phrase,
+                    "requested_fields": list(slot_frame.get("requested_fields") or []),
+                    "temporal_needs_clarification": bool(
+                        temporal_frame.get("needs_clarification")
+                    ),
+                    "relation_hypotheses": [],
+                    "missing_evidence": [],
+                    "needs_user_input": False,
+                    "needs_retrieval_expansion": False,
+                    "fast_path": True,
+                }
+                intent_frame["critique_reason"] = state.planner_critique["reasons"][0]
+                intent_frame["needs_replan"] = False
+                intent_frame["relation_hypotheses"] = []
+                state.intent_frame = intent_frame
+                trace.update(output=state.planner_critique)
+                return state
+
             critique = await self.plan_critic.critique(
                 user_message=state.user_message,
                 planning_context=state.planning_context,
@@ -1254,6 +1719,34 @@ class SalesGraphRunner:
                 recommended_action = "replan"
             if recommended_action == "replan" and state.replan_attempts >= 1:
                 recommended_action = "clarify"
+            if (
+                recommended_action == "clarify"
+                and self._is_all_time_summary_metric(state)
+                and self._mentions_date_basis_gap(
+                    list(critique.missing_evidence or []) + [critique.reason]
+                )
+            ):
+                recommended_action = "continue"
+                critique.needs_user_input = False
+                critique.missing_evidence = []
+                critique.reason = (
+                    "The all-time aggregate amount request already has a complete "
+                    "temporal scope."
+                )
+            if (
+                recommended_action == "clarify"
+                and self._is_current_snapshot_summary_amount_metric(state)
+                and self._mentions_basis_or_metric_gap(
+                    list(critique.missing_evidence or []) + [critique.reason]
+                )
+            ):
+                recommended_action = "continue"
+                critique.needs_user_input = False
+                critique.missing_evidence = []
+                critique.reason = (
+                    "The aggregate amount metric is already grounded by schema "
+                    "evidence from the user request."
+                )
 
             state.relation_hypotheses = relation_hypotheses
             state.planner_critique = {
@@ -1292,6 +1785,161 @@ class SalesGraphRunner:
             state.intent_frame = intent_frame
             trace.update(output=state.planner_critique)
         return state
+
+    @staticmethod
+    def _can_skip_semantic_critique(state: SalesGraphState) -> bool:
+        semantic_state = dict(state.semantic_state or {})
+        intent_frame = {**dict(state.intent_frame or {}), **semantic_state}
+        capability_review = dict(state.capability_review or {})
+        temporal_frame = dict(state.temporal_frame or {})
+        date_basis_resolution = dict(state.date_basis_resolution or {})
+
+        return (
+            capability_review.get("fast_path") is True
+            and capability_review.get("status") == "single"
+            and intent_frame.get("intent") != "clarification"
+            and (
+                not list(intent_frame.get("ambiguities") or [])
+                or semantic_state.get("semantic_recovered") is True
+            )
+            and temporal_frame.get("needs_clarification") is not True
+            and date_basis_resolution.get("needs_user_input") is not True
+        )
+
+    @staticmethod
+    def _is_all_time_summary_metric(state: SalesGraphState) -> bool:
+        intent_frame = dict(state.intent_frame or {})
+        slot_frame = dict(state.slot_frame or {})
+        temporal_frame = dict(state.temporal_frame or {})
+        temporal_scope = dict(
+            temporal_frame.get("temporal_scope")
+            or slot_frame.get("temporal_scope")
+            or {}
+        )
+        canonical_frame = self._build_canonical_semantic_state(state)
+        state.semantic_state = canonical_frame
+        aggregation_frame = dict(intent_frame.get("aggregation_frame") or {})
+        metric = str(
+            slot_frame.get("metric")
+            or aggregation_frame.get("metric")
+            or ""
+        ).strip()
+        return (
+            temporal_scope.get("all_time") is True
+            and intent_frame.get("intent") == "summary"
+            and metric.endswith("_amount")
+        )
+
+    @staticmethod
+    def _mentions_date_basis_gap(values: list[Any]) -> bool:
+        text = " ".join(str(value or "").casefold() for value in values)
+        return any(
+            cue in text
+            for cue in (
+                "date basis",
+                "date range",
+                "period",
+                "temporal",
+                "날짜",
+                "기간",
+            )
+        )
+
+    @staticmethod
+    def _is_current_snapshot_summary_amount_metric(state: SalesGraphState) -> bool:
+        frame = {
+            **dict(state.intent_frame or {}),
+            **dict(state.slot_frame or {}),
+            "temporal_scope": (
+                dict((state.temporal_frame or {}).get("temporal_scope") or {})
+                or dict((state.slot_frame or {}).get("temporal_scope") or {})
+            ),
+        }
+        return SalesGraphRunner._is_current_snapshot_summary_amount_metric_frame(frame)
+
+    @staticmethod
+    def _is_current_snapshot_summary_amount_metric_frame(frame: dict[str, Any]) -> bool:
+        aggregation_frame = dict(frame.get("aggregation_frame") or {})
+        temporal_scope = dict(frame.get("temporal_scope") or {})
+        metric = str(
+            frame.get("metric")
+            or aggregation_frame.get("metric")
+            or aggregation_frame.get("measure")
+            or ""
+        ).strip()
+        intent = str(frame.get("intent") or "").strip()
+        response_shape = str(frame.get("response_shape") or "").strip()
+        response_mode = str(frame.get("response_mode") or "").strip()
+        has_date_scope = any(
+            temporal_scope.get(key) not in (None, "", [], False)
+            for key in ("date_from", "date_to", "period", "within_days")
+        )
+        return (
+            (intent == "summary" or response_shape == "summary")
+            and response_mode in {"", "summary", "clarification"}
+            and metric.endswith("_amount")
+            and not has_date_scope
+        )
+
+    @staticmethod
+    def _mentions_basis_or_metric_gap(values: list[Any]) -> bool:
+        text = " ".join(str(value or "").casefold() for value in values)
+        return any(
+            cue in text
+            for cue in (
+                "basis",
+                "metric",
+                "amount",
+                "date basis",
+                "period",
+                "temporal",
+                "planner_critique",
+            )
+        )
+
+    def _build_canonical_semantic_state(
+        self,
+        state: SalesGraphState,
+    ) -> dict[str, Any]:
+        return build_canonical_sales_frame(
+            intent_frame=dict(state.intent_frame or {}),
+            slot_frame=dict(state.slot_frame or {}),
+            project_reference_frame=dict(state.project_reference_frame or {}),
+            temporal_frame=dict(state.temporal_frame or {}),
+            date_basis_resolution=dict(state.date_basis_resolution or {}),
+            capability_review=dict(state.capability_review or {}),
+            planner_critique=dict(state.planner_critique or {}),
+            relation_hypotheses=list(state.relation_hypotheses or []),
+            replan_attempts=state.replan_attempts,
+            planning_context=dict(state.planning_context or {}),
+            user_message=state.user_message,
+            today_iso=(
+                self.temporal_resolver._today().isoformat()
+                if getattr(self, "temporal_resolver", None) is not None
+                else "2026-07-03"
+            ),
+            has_executable_amount_summary=self._has_executable_amount_summary,
+            only_recoverable_ambiguities=self._only_recoverable_ambiguities,
+        )
+
+    @staticmethod
+    def _only_recoverable_ambiguities(ambiguities: Any) -> bool:
+        values = list(ambiguities or [])
+        if not values:
+            return True
+        text = " ".join(str(value or "").casefold() for value in values)
+        recoverable_cues = (
+            "intent",
+            "summary",
+            "metric",
+            "amount",
+            "basis",
+            "planner_critique",
+        )
+        return all(
+            any(cue in str(value or "").casefold() for cue in recoverable_cues)
+            for value in values
+        ) or any(cue in text for cue in recoverable_cues)
 
     async def replan_with_expansion(self, state: SalesGraphState) -> SalesGraphState:
         critique = dict(state.planner_critique or {})
@@ -1341,11 +1989,35 @@ class SalesGraphRunner:
             },
             tags=["sales", "planner", "replan"],
         ) as trace:
-            replanned = await self.intent_planner.plan(
-                state.user_message,
-                augmented_context,
-            )
-            updated_intent = replanned.model_dump()
+            try:
+                replanned_meaning = await self.intent_planner.plan(
+                    state.user_message,
+                    augmented_context,
+                )
+            except Exception as exc:
+                if not is_rate_limit_error(exc):
+                    raise
+                fallback_intent = dict(state.intent_frame or {})
+                fallback_intent["needs_replan"] = False
+                fallback_intent["replan_failed"] = True
+                fallback_intent["replan_error_type"] = exc.__class__.__name__
+                fallback_intent["replan_reason"] = critique.get("reasons") or []
+                fallback_intent["relation_hypotheses"] = list(
+                    state.relation_hypotheses or []
+                )
+                state.intent_frame = fallback_intent
+                state.replan_attempts += 1
+                state.planner_critique = {
+                    **critique,
+                    "recommended_action": "continue",
+                    "replan_failed": True,
+                    "replan_error_type": exc.__class__.__name__,
+                }
+                trace.update(output=state.intent_frame)
+                return state
+            updated_meaning = replanned_meaning.model_dump()
+            updated_intent = canonicalize_sales_intent_plan(updated_meaning).model_dump()
+            state.meaning_frame = updated_meaning
             updated_intent["replan_attempt"] = state.replan_attempts + 1
             updated_intent["original_intent"] = (state.intent_frame or {}).get("intent")
             updated_intent["original_confidence"] = (state.intent_frame or {}).get(
@@ -1368,11 +2040,21 @@ class SalesGraphRunner:
             or slot_frame.get("temporal_scope")
             or {}
         )
+        canonical_frame = self._build_canonical_semantic_state(state)
+        state.semantic_state = canonical_frame
+        if canonical_frame.get("semantic_recovered"):
+            intent_frame = {
+                **dict(intent_frame),
+                "intent": canonical_frame.get("intent"),
+                "response_shape": canonical_frame.get("response_shape"),
+                "response_mode": canonical_frame.get("response_mode"),
+                "ambiguities": list(canonical_frame.get("ambiguities") or []),
+            }
+            state.intent_frame = intent_frame
 
         if temporal_frame.get("needs_clarification"):
             state.semantic_frame = {
-                **intent_frame,
-                **slot_frame,
+                **canonical_frame,
                 "intent": "clarification",
                 "date_basis_resolution": dict(state.date_basis_resolution or {}),
                 "capability_review": dict(state.capability_review or {}),
@@ -1391,11 +2073,26 @@ class SalesGraphRunner:
             intent_frame.get("intent") == "clarification"
             or bool(intent_frame.get("ambiguities"))
         )
+        if (
+            needs_clarification
+            and self._is_current_snapshot_summary_amount_metric(state)
+            and self._mentions_basis_or_metric_gap(
+                list(intent_frame.get("ambiguities") or [])
+                + [intent_frame.get("critique_reason")]
+            )
+        ):
+            intent_frame = {
+                **dict(intent_frame),
+                "intent": "summary",
+                "response_mode": "summary",
+                "ambiguities": [],
+            }
+            state.intent_frame = intent_frame
+            needs_clarification = False
 
         if not needs_clarification:
             state.semantic_frame = {
-                **intent_frame,
-                **slot_frame,
+                **canonical_frame,
                 "project_reference": dict(state.project_reference_frame or {}),
                 "date_basis_resolution": dict(state.date_basis_resolution or {}),
                 "capability_review": dict(state.capability_review or {}),
@@ -1438,8 +2135,7 @@ class SalesGraphRunner:
             )
 
             state.semantic_frame = {
-                **intent_frame,
-                **slot_frame,
+                **canonical_frame,
                 "project_reference": dict(state.project_reference_frame or {}),
                 "date_basis_resolution": dict(state.date_basis_resolution or {}),
                 "capability_review": dict(state.capability_review or {}),
@@ -1633,7 +2329,23 @@ class SalesGraphRunner:
             tags=["sales", "graph"],
         ) as trace:
             if decision is not None and decision.status == SalesPlanStatus.NEEDS_CLARIFICATION:
-                response = self._clarification_response(state.user_message, decision)
+                expected_slot = (
+                    (state.semantic_frame or {}).get("required_slot")
+                    or self._infer_expected_slot(decision.missing_information)
+                )
+                slot_definition = SLOT_DEFINITIONS.get(expected_slot or "")
+                response = self._clarification_response(
+                    state.user_message,
+                    decision,
+                    expected_slot=expected_slot,
+                    slot_metadata={
+                        "name": slot_definition.name,
+                        "description": slot_definition.description,
+                        "examples": list(slot_definition.examples),
+                    }
+                    if slot_definition is not None
+                    else None,
+                )
                 trace.update(output=response)
                 return response
 
@@ -1753,6 +2465,7 @@ class SalesGraphRunner:
     async def build_query_spec(self, state: SalesGraphState) -> SalesGraphState:
         decision = state.decision
         arguments = dict(decision.arguments or {}) if decision else {}
+        field_selection_reasons: dict[str, Any] = {}
         arguments = self._sanitize_tool_arguments(
             decision.tool_name if decision else None,
             arguments,
@@ -1782,6 +2495,13 @@ class SalesGraphRunner:
                 highlight_fields=highlight_fields,
                 recommended_fields=recommended_fields,
             )
+            field_selection_reasons = self._build_project_list_field_selection_reasons(
+                arguments=arguments,
+                baseline_fields=baseline_fields,
+                highlight_fields=highlight_fields,
+                recommended_fields=recommended_fields,
+                display_fields=display_fields,
+            )
             if baseline_fields:
                 arguments["baseline_fields"] = baseline_fields
             if recommended_fields:
@@ -1804,6 +2524,7 @@ class SalesGraphRunner:
             "recommended_fields": list(arguments.get("recommended_fields") or []),
             "display_fields": list(arguments.get("display_fields") or []),
             "highlight_fields": list(arguments.get("highlight_fields") or []),
+            "field_selection_reasons": field_selection_reasons,
             "has_keyword": bool(arguments.get("keyword")),
             "filter_keys": sorted(
                 key
@@ -1817,6 +2538,7 @@ class SalesGraphRunner:
                     "recommended_fields",
                     "display_fields",
                     "highlight_fields",
+                    "field_selection_reasons",
                 }
                 and value not in (None, "", [])
             ),
@@ -1843,6 +2565,8 @@ class SalesGraphRunner:
                 "filter_keys": query_spec["filter_keys"],
                 "group_keys": query_spec["group_keys"],
                 "display_fields": query_spec["display_fields"],
+                "field_selection_reasons": query_spec["field_selection_reasons"],
+                "sort_field": arguments.get("sort_field"),
                 "date_basis": arguments.get("date_basis"),
                 "date_basis_type": classify_date_basis(arguments.get("date_basis")),
                 "date_field": arguments.get("date_field"),
@@ -2081,6 +2805,10 @@ class SalesGraphRunner:
                 "date_to": arguments.get("date_to"),
                 "period": arguments.get("period"),
                 "within_days": arguments.get("within_days"),
+                "display_fields": state.query_spec.get("display_fields", []),
+                "highlight_fields": state.query_spec.get("highlight_fields", []),
+                "field_selection_reasons": state.query_spec.get("field_selection_reasons", {}),
+                "sort_field": arguments.get("sort_field"),
                 "date_basis_resolution_mode": (
                     dict(state.date_basis_resolution or {}).get("resolution_mode")
                 ),
@@ -2481,14 +3209,31 @@ class SalesGraphRunner:
             tags=["sales", "graph"],
         ):
             state.final_response = final
-            if final.get("success") and isinstance(state.query_spec, dict):
-                self.last_query_context = {
-                    "tool_name": state.query_spec.get("tool_name"),
-                    "intent": state.query_spec.get("intent"),
-                    "response_mode": state.query_spec.get("response_mode"),
-                    "arguments": dict(state.query_spec.get("arguments") or {}),
-                }
+            if final.get("success"):
+                self.last_query_context = self._last_query_context_from_state(state)
         return final
+
+    @staticmethod
+    def _last_query_context_from_state(state: SalesGraphState) -> dict[str, Any] | None:
+        if isinstance(state.query_spec, dict) and state.query_spec.get("tool_name"):
+            return {
+                "tool_name": state.query_spec.get("tool_name"),
+                "intent": state.query_spec.get("intent"),
+                "response_mode": state.query_spec.get("response_mode"),
+                "arguments": dict(state.query_spec.get("arguments") or {}),
+            }
+
+        decision = state.decision
+        if decision is None or decision.tool_name is None:
+            return None
+        return {
+            "tool_name": decision.tool_name.value,
+            "intent": decision.intent.value if decision.intent else None,
+            "response_mode": (
+                decision.response_mode.value if decision.response_mode else None
+            ),
+            "arguments": dict(decision.arguments or {}),
+        }
 
     @staticmethod
     def _execution_mode_for(
@@ -2562,6 +3307,15 @@ class SalesGraphRunner:
     def _execution_plan_from_semantic_frame(
         frame: dict[str, Any],
     ) -> SalesExecutionPlan | None:
+        return build_execution_plan_from_semantic_frame(
+            frame,
+            execution_date_fields=EXECUTION_DATE_FIELDS,
+            mentions_basis_or_metric_gap=SalesGraphRunner._mentions_basis_or_metric_gap,
+            is_current_snapshot_summary_amount_metric_frame=(
+                SalesGraphRunner._is_current_snapshot_summary_amount_metric_frame
+            ),
+        )
+
         intent = frame.get("intent")
         response_mode = frame.get("response_mode")
         filters = dict(frame.get("filters") or {})
@@ -2595,7 +3349,36 @@ class SalesGraphRunner:
 
         confidence = max(float(frame.get("confidence") or 0.0), 0.8)
         capability_status = capability_review.get("status")
+        has_complete_snapshot_metric = (
+            SalesGraphRunner._is_current_snapshot_summary_amount_metric_frame(frame)
+        )
         if capability_status == "needs_clarification":
+            if has_complete_snapshot_metric and SalesGraphRunner._mentions_basis_or_metric_gap(
+                list(capability_review.get("missing_information") or [])
+                + [capability_review.get("reason")]
+            ):
+                capability_status = "single"
+            else:
+                return SalesExecutionPlan(
+                    status=SalesPlanStatus.NEEDS_CLARIFICATION,
+                    tool_name=SalesToolName.QUERY,
+                    intent=SalesExecutionIntent.PROJECT_LIST,
+                    response_mode=SalesResponseMode.LIST,
+                    arguments=arguments,
+                    confidence=max(float(capability_review.get("confidence") or confidence), 0.0),
+                    reason=str(
+                        capability_review.get("reason")
+                        or frame.get("reason")
+                        or "Additional information is required."
+                    ),
+                    missing_information=list(capability_review.get("missing_information") or []),
+                    clarification_question=capability_review.get("clarification_question")
+                    or frame.get("clarification_question")
+                    or "추가 정보가 필요합니다.",
+                    allow_free_text=True,
+                )
+
+        if False:
             return SalesExecutionPlan(
                 status=SalesPlanStatus.NEEDS_CLARIFICATION,
                 tool_name=SalesToolName.QUERY,
@@ -2643,7 +3426,39 @@ class SalesGraphRunner:
                 continue_previous_scope=bool(frame.get("continue_previous_scope")),
             )
 
-        if intent == "clarification" or frame.get("ambiguities"):
+        if (
+            intent in (None, "", "unknown", "clarification")
+            and SalesGraphRunner._has_executable_amount_summary(arguments)
+            and not date_basis_resolution.get("needs_user_input")
+        ):
+            return SalesExecutionPlan(
+                status=SalesPlanStatus.READY,
+                tool_name=SalesToolName.SUMMARY,
+                intent=SalesExecutionIntent.SUMMARY,
+                response_mode=SalesResponseMode.SUMMARY,
+                arguments=arguments,
+                confidence=confidence,
+                reason=(
+                    frame.get("reason")
+                    or "Amount aggregation slots are complete, so the request can be executed as a summary."
+                ),
+                continue_previous_scope=bool(frame.get("continue_previous_scope")),
+            )
+
+        recovered_snapshot_metric = False
+        if (
+            (intent == "clarification" or frame.get("ambiguities"))
+            and has_complete_snapshot_metric
+            and SalesGraphRunner._mentions_basis_or_metric_gap(
+                list(frame.get("ambiguities") or [])
+                + [frame.get("clarification_question"), frame.get("critique_reason")]
+            )
+        ):
+            intent = "summary"
+            response_mode = "summary"
+            recovered_snapshot_metric = True
+
+        if intent == "clarification" or (frame.get("ambiguities") and not recovered_snapshot_metric):
             clarification_options = []
             for option in frame.get("clarification_options") or []:
                 try:
@@ -2783,6 +3598,10 @@ class SalesGraphRunner:
             )
 
         return None
+
+    @staticmethod
+    def _has_executable_amount_summary(arguments: dict[str, Any]) -> bool:
+        return has_executable_amount_summary(arguments)
 
     @classmethod
     def _project_field_answer(cls, project: dict[str, Any], field: str) -> dict[str, Any] | None:
@@ -2948,7 +3767,6 @@ class SalesGraphRunner:
                 "date_from",
                 "date_to",
                 "period",
-                "period_label",
                 "within_days",
                 "business_amount_min",
                 "business_amount_max",
@@ -3039,6 +3857,59 @@ class SalesGraphRunner:
         return list(dict.fromkeys(normalize_requested_fields(fields)))
 
     @staticmethod
+    def _build_project_list_field_selection_reasons(
+        *,
+        arguments: dict[str, Any],
+        baseline_fields: list[str],
+        highlight_fields: list[str],
+        recommended_fields: list[str],
+        display_fields: list[str],
+    ) -> dict[str, Any]:
+        reasons: dict[str, Any] = {}
+        for field in baseline_fields:
+            reasons[field] = {
+                "source": "baseline_fields",
+                "reason": "Default project-list identity field.",
+            }
+        for field in highlight_fields:
+            if field == arguments.get("sort_field"):
+                reasons[field] = {
+                    "source": "sort_field",
+                    "reason": "Included because the project list is sorted by this field.",
+                }
+            elif field == arguments.get("date_field"):
+                reasons[field] = {
+                    "source": "date_field",
+                    "reason": "Included because this is the active date filter basis.",
+                }
+            elif field in set(arguments.get("requested_fields") or []):
+                reasons[field] = {
+                    "source": "requested_fields",
+                    "reason": "Included because the user explicitly requested this field.",
+                }
+            else:
+                reasons.setdefault(
+                    field,
+                    {
+                        "source": "highlight_fields",
+                        "reason": "Included as a relevant highlight for the active filters.",
+                    },
+                )
+        for field in recommended_fields:
+            reasons.setdefault(
+                field,
+                {
+                    "source": "recommended_fields",
+                    "reason": "Included as a related context field for the request.",
+                },
+            )
+        return {
+            field: reasons[field]
+            for field in display_fields
+            if field in reasons
+        }
+
+    @staticmethod
     def _build_project_list_baseline_fields(
         *,
         arguments: dict[str, Any],
@@ -3063,6 +3934,10 @@ class SalesGraphRunner:
                 continue
             highlight_fields.append(field)
 
+        sort_field = arguments.get("sort_field")
+        if isinstance(sort_field, str) and sort_field:
+            highlight_fields.append(sort_field)
+
         date_field = arguments.get("date_field")
         if isinstance(date_field, str) and date_field:
             highlight_fields.append(date_field)
@@ -3074,6 +3949,7 @@ class SalesGraphRunner:
             highlight_fields.extend(
                 [
                     f"{installment_type}_due_date",
+                    f"{installment_type}_collected_date",
                     f"{installment_type}_amount",
                 ]
             )
@@ -3246,6 +4122,9 @@ class SalesGraphRunner:
         slot_metadata: dict[str, Any] | None = None,
         confidence_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        expected_slot = expected_slot or SalesGraphRunner._infer_expected_slot(
+            decision.missing_information
+        )
         return {
             "success": True,
             "payload": {
@@ -3274,6 +4153,20 @@ class SalesGraphRunner:
             },
             "error": None,
         }
+
+    @staticmethod
+    def _infer_expected_slot(missing_information: list[str] | None) -> str | None:
+        for item in list(missing_information or []):
+            normalized = str(item or "").strip().casefold()
+            if normalized in SLOT_DEFINITIONS:
+                return normalized
+            if any(token in normalized for token in ("temporal", "date range", "date basis", "period")):
+                return "temporal"
+            if any(token in normalized for token in ("list_scope", "scope")):
+                return "list_scope"
+            if "collection" in normalized and "timing" in normalized:
+                return "collection_timing"
+        return None
 
     @staticmethod
     def _select_tools(

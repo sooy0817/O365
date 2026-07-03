@@ -5,6 +5,12 @@ import ResultCard from "../../components/common/ResultCard";
 import "./SalesRenderer.css";
 
 const numberFormatter = new Intl.NumberFormat("ko-KR");
+const koreaDateFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Seoul",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
 
 const DATE_FIELD_LABELS = {
   bid_due_date: "입찰마감",
@@ -42,9 +48,13 @@ function parseDateOnly(value) {
 }
 
 function startOfToday() {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return today;
+  const parts = Object.fromEntries(
+    koreaDateFormatter
+      .formatToParts(new Date())
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, Number(part.value)]),
+  );
+  return new Date(parts.year, parts.month - 1, parts.day);
 }
 
 function dayDiffFromToday(value) {
@@ -52,6 +62,13 @@ function dayDiffFromToday(value) {
   if (!target) return null;
   const diffMs = target.getTime() - startOfToday().getTime();
   return Math.round(diffMs / (1000 * 60 * 60 * 24));
+}
+
+function formatDday(diff) {
+  if (diff == null) return "D-Day";
+  if (diff < 0) return `D+${Math.abs(diff)}`;
+  if (diff === 0) return "D-Day";
+  return `D-${diff}`;
 }
 
 function formatPercent(value, total) {
@@ -710,10 +727,7 @@ function getDeadlineItems(projects = [], dateField) {
       const dateValue = project?.[dateField];
       if (!dateValue) return null;
 
-      const target = new Date(String(dateValue).slice(0, 10));
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const diff = Math.ceil((target - today) / (1000 * 60 * 60 * 24));
+      const diff = dayDiffFromToday(dateValue);
 
       return {
         ...project,
@@ -729,6 +743,12 @@ function getDeadlineItems(projects = [], dateField) {
 function DeadlineTimeline({ payload }) {
   const data = payload?.data ?? {};
   const dateField = data?.date_field || data?.filters?.date_field;
+  const dataHighlightFields = Array.isArray(data.highlight_fields)
+    ? data.highlight_fields
+    : [];
+  const dataDisplayFields = Array.isArray(data.display_fields)
+    ? data.display_fields
+    : [];
   const items = getDeadlineItems(data.projects ?? [], dateField);
 
   return (
@@ -744,7 +764,17 @@ function DeadlineTimeline({ payload }) {
             <div className="empty">조회된 일정이 없습니다.</div>
           ) : (
             items.map((item) => {
-              const highlights = new Set(item.highlight_fields ?? []);
+              const highlights = new Set(
+                Array.isArray(item.highlight_fields)
+                  ? item.highlight_fields
+                  : dataHighlightFields,
+              );
+              const displayFields = Array.isArray(item.display_fields)
+                ? item.display_fields
+                : dataDisplayFields;
+              const displayFieldSet = new Set(displayFields);
+              const shouldShowField = (fieldName) =>
+                displayFieldSet.size === 0 || displayFieldSet.has(fieldName);
               
               return (
                 <div 
@@ -753,7 +783,7 @@ function DeadlineTimeline({ payload }) {
                 >
                   <div className="timelineBadgeColumn">
                     <StatusBadge
-                      label={item.dday >= 0 ? `D-${item.dday}` : `D+${Math.abs(item.dday)}`}
+                      label={formatDday(item.dday)}
                       tone={item.dday <= 3 ? "danger" : item.dday <= 7 ? "warning" : "neutral"}
                     />
                   </div>
@@ -769,6 +799,14 @@ function DeadlineTimeline({ payload }) {
                       <span className={highlights.has("owner_name") ? "highlighted" : ""}>
                         {item.owner_name || "담당자 미정"}
                       </span>
+                      {shouldShowField("business_amount") ? (
+                        <>
+                          {" · "}
+                          <span className={highlights.has("business_amount") ? "highlighted" : ""}>
+                            사업금액 {formatMoney(item.business_amount)}
+                          </span>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                   <div className="timelineStatus">
@@ -785,7 +823,12 @@ function DeadlineTimeline({ payload }) {
 }
 
 function isDeadlinePayload(payload) {
-  const dateField = payload?.data?.date_field || payload?.data?.filters?.date_field;
+  const data = payload?.data ?? {};
+  const dateField = data?.date_field || data?.filters?.date_field;
+  const sortField = data?.sort_field || data?.filters?.sort_field;
+  if (sortField && sortField !== dateField) {
+    return false;
+  }
   return Boolean(dateField && DATE_FIELD_LABELS[dateField]);
 }
 
@@ -829,6 +872,18 @@ function getMatchedInstallmentBadges(project) {
 
 function ProjectListCards({ payload }) {
   const projects = payload?.data?.projects ?? [];
+  const dataDisplayFields = Array.isArray(payload?.data?.display_fields)
+    ? payload.data.display_fields
+    : [];
+  const dataHighlightFields = Array.isArray(payload?.data?.highlight_fields)
+    ? payload.data.highlight_fields
+    : [];
+  const dataRecommendedFields = Array.isArray(payload?.data?.recommended_fields)
+    ? payload.data.recommended_fields
+    : [];
+  const dataBaselineFields = Array.isArray(payload?.data?.baseline_fields)
+    ? payload.data.baseline_fields
+    : [];
   const installment = getUncollectedInstallmentContext(payload);
 
   return (
@@ -843,12 +898,24 @@ function ProjectListCards({ payload }) {
           <div className="empty">조건에 맞는 사업이 없습니다.</div>
         ) : (
           projects.map((project, index) => {
-            const highlights = new Set(project.highlight_fields ?? []);
-            const recommendedFields = new Set(project.recommended_fields ?? []);
-            const baselineFields = new Set(project.baseline_fields ?? []);
+            const highlights = new Set(
+              Array.isArray(project.highlight_fields)
+                ? project.highlight_fields
+                : dataHighlightFields,
+            );
+            const recommendedFields = new Set(
+              Array.isArray(project.recommended_fields)
+                ? project.recommended_fields
+                : dataRecommendedFields,
+            );
+            const baselineFields = new Set(
+              Array.isArray(project.baseline_fields)
+                ? project.baseline_fields
+                : dataBaselineFields,
+            );
             const displayFields = Array.isArray(project.display_fields)
               ? project.display_fields
-              : [];
+              : dataDisplayFields;
             const displayFieldSet = new Set(displayFields);
             const projectStatusBadges = getProjectStatusBadges(project);
             const matchedInstallmentBadges = getMatchedInstallmentBadges(project);

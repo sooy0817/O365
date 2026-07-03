@@ -64,10 +64,11 @@ class SalesRequiredSlotEngine:
                 return False
             return bool(
                 any(value not in (None, "", [], False) for value in (context.slot_frame.get("filters") or {}).values())
-                or any(args.get(key) not in (None, "", []) for key in ("period", "date_from", "date_to", "within_days"))
+                or args.get("collection_state") in {"due", "collected", "unpaid", "overdue"}
+                or any(args.get(key) not in (None, "", []) for key in ("period", "date_from", "date_to", "within_days", "all_time"))
             )
         if slot_name == "temporal":
-            return any(args.get(key) not in (None, "", []) for key in ("period", "date_from", "date_to", "within_days"))
+            return any(args.get(key) not in (None, "", []) for key in ("period", "date_from", "date_to", "within_days", "all_time"))
         if slot_name == "collection_timing":
             return args.get("collection_state") in {"due", "collected", "unpaid", "overdue"}
         if slot_name == "group_by":
@@ -100,5 +101,5 @@ class SalesRequiredSlotEngine:
             return False
         return not any(
             context.current_arguments.get(key) not in (None, "", [])
-            for key in ("period", "date_from", "date_to", "within_days")
+            for key in ("period", "date_from", "date_to", "within_days", "all_time")
         )

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from app.agent.domains.sales.slot_definitions import SLOT_DEFINITIONS
 from app.agent.domains.sales.slot_resolvers import SLOT_RESOLVER_REGISTRY
 from app.agent.domains.sales.temporal_interpreter import SalesTemporalInterpreter
+from app.agent.domains.sales.temporal_resolver import SalesTemporalResolver
 
 
 class SalesClarificationAnswerResolver:
@@ -38,6 +39,15 @@ class SalesClarificationAnswerResolver:
             )
             if not interpreted.get("needs_clarification"):
                 return dict(interpreted.get("temporal_scope") or {})
+        if expected_slot in {"temporal", "list_scope"}:
+            deterministic_scope = SalesTemporalResolver().resolve(
+                {"raw_expression": user_message}
+            )
+            if any(
+                deterministic_scope.get(key) not in (None, "", [])
+                for key in ("period", "date_from", "date_to", "within_days", "all_time")
+            ):
+                return deterministic_scope
             return {}
         slot_definition = SLOT_DEFINITIONS.get(expected_slot)
         if slot_definition is None:

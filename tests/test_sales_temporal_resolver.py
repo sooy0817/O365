@@ -1,3 +1,5 @@
+from datetime import date
+
 from app.agent.domains.sales.execution_plan import (
     SalesExecutionIntent,
     SalesExecutionPlan,
@@ -28,6 +30,36 @@ def test_resolver_normalizes_explicit_year_month_label():
     assert resolved["date_from"] == "2026-08-01"
     assert resolved["date_to"] == "2026-08-31"
     assert resolved["period_label"] == "2026년 8월"
+
+
+def test_resolver_normalizes_this_week_friday_until():
+    resolver = SalesTemporalResolver()
+    resolver._today = lambda: date(2026, 7, 2)
+
+    resolved = resolver.resolve({"raw_expression": "이번주 금요일까지 마감"})
+
+    assert resolved["date_to"] == "2026-07-03"
+    assert "date_from" not in resolved
+    assert resolved["period_label"] == "~2026-07-03"
+
+
+def test_resolver_normalizes_unanchored_weekday_to_upcoming_day():
+    resolver = SalesTemporalResolver()
+    resolver._today = lambda: date(2026, 7, 2)
+
+    resolved = resolver.resolve({"raw_expression": "금요일 마감"})
+
+    assert resolved["date_from"] == "2026-07-03"
+    assert resolved["date_to"] == "2026-07-03"
+
+
+def test_resolver_does_not_treat_business_words_as_weekdays():
+    resolver = SalesTemporalResolver()
+    resolver._today = lambda: date(2026, 7, 2)
+
+    resolved = resolver.resolve({"raw_expression": "선금 못받은 사업"})
+
+    assert resolved == {"raw_expression": "선금 못받은 사업"}
 
 
 def test_validator_preserves_metric_and_resolved_temporal_arguments():

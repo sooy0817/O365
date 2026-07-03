@@ -43,6 +43,7 @@ QUERY_ALLOWED_KEYS = {
     "period",
     "period_label",
     "within_days",
+    "all_time",
     "business_amount_min",
     "business_amount_max",
     "aggregation",
@@ -72,6 +73,7 @@ SUMMARY_ALLOWED_KEYS = {
     "period",
     "period_label",
     "within_days",
+    "all_time",
     "business_amount_min",
     "business_amount_max",
     "aggregation",
@@ -198,6 +200,7 @@ class SalesExecutionValidator:
                 args.get("keyword")
                 or args.get("period")
                 or args.get("within_days")
+                or args.get("all_time")
                 or args.get("date_from")
                 or args.get("date_to")
                 or args.get("date_field")
@@ -380,6 +383,12 @@ class SalesExecutionValidator:
 
         # period / within_days / date_from-date_to가 동시에 있으면 우선순위를 정리한다.
         # 추론이 아니라 중복 인자 제거다.
+        if normalized.get("all_time") is True:
+            normalized.pop("period", None)
+            normalized.pop("within_days", None)
+            normalized.pop("date_from", None)
+            normalized.pop("date_to", None)
+
         if normalized.get("date_from") and normalized.get("date_to"):
             normalized.pop("period", None)
             normalized.pop("within_days", None)
@@ -414,7 +423,7 @@ class SalesExecutionValidator:
             return None
         has_temporal_scope = any(
             arguments.get(key) not in (None, "", [])
-            for key in ("period", "date_from", "date_to", "within_days")
+            for key in ("period", "date_from", "date_to", "within_days", "all_time")
         )
         if has_temporal_scope:
             return None

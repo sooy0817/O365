@@ -16,6 +16,44 @@ INSTALLMENTS = (
 )
 
 
+SALES_DATE_FIELDS = {
+    "bid_due_date",
+    "proposal_due_date",
+    "contract_due_date",
+    "contract_date",
+    "start_due_date",
+    "project_end_date",
+    "advance_due_date",
+    "interim_due_date",
+    "balance_due_date",
+}
+
+
+SUMMARY_METRIC_DEFINITIONS = {
+    "total_business_amount": "Sum of business_amount across filtered projects.",
+    "total_advance_amount": "Sum of advance_amount across filtered projects.",
+    "total_interim_amount": "Sum of interim_amount across filtered projects.",
+    "total_balance_amount": "Sum of balance_amount across filtered projects.",
+    "total_uncollected_amount": (
+        "Sum of all unpaid installment amounts across filtered projects, "
+        "regardless of due date."
+    ),
+    "total_expected_collection_amount": (
+        "Sum of unpaid installment amounts whose due_date falls within the "
+        "requested temporal scope. If no temporal scope is provided, includes "
+        "all unpaid scheduled installments with a due date."
+    ),
+    "total_overdue_amount": "Sum of unpaid installment amounts whose due_date is before today.",
+}
+
+SUMMARY_DIRECT_METRIC_PAYLOAD_KEYS = {
+    "business_amount": "total_business_amount",
+    "advance_amount": "total_advance_amount",
+    "interim_amount": "total_interim_amount",
+    "balance_amount": "total_balance_amount",
+}
+
+
 class SalesService:
     def __init__(self, access_token: str):
         self.lists_service = ListsService(access_token)
@@ -284,18 +322,7 @@ class SalesService:
         business_amount_min: float | None = None,
         business_amount_max: float | None = None,
     ) -> tuple[list[dict], dict]:
-        allowed_date_fields = {
-            "bid_due_date",
-            "proposal_due_date",
-            "contract_due_date",
-            "contract_date",
-            "start_due_date",
-            "project_end_date",
-            "advance_due_date",
-            "interim_due_date",
-            "balance_due_date",
-        }
-        if date_field and date_field not in allowed_date_fields:
+        if date_field and date_field not in SALES_DATE_FIELDS:
             raise ValueError(f"Unsupported date field: {date_field}")
 
         start, end = (None, None)
@@ -542,11 +569,26 @@ class SalesService:
             contract_status_amounts[project.get("contract_status") or "미정"] += business_amount
             collection_status_amounts[project.get("collection_status") or "미정"] += business_amount
             inspection_status_amounts[project.get("inspection_status") or "미정"] += business_amount
+        total_advance_amount = sum(self._to_number(p.get("advance_amount")) for p in projects)
+        total_interim_amount = sum(self._to_number(p.get("interim_amount")) for p in projects)
+        total_balance_amount = sum(self._to_number(p.get("balance_amount")) for p in projects)
+        if metric in SUMMARY_DIRECT_METRIC_PAYLOAD_KEYS:
+            aggregation = aggregation or "sum"
+            metric_summary = {
+                "aggregation": aggregation,
+                "metric": metric,
+                "value": sum(self._to_number(project.get(metric)) for project in projects),
+                "count": len(projects),
+                "items": projects[:50],
+            }
         return {
             "total_projects": len(projects),
             "total_business_amount": sum(
                 self._to_number(p.get("business_amount")) for p in projects
             ),
+            "total_advance_amount": total_advance_amount,
+            "total_interim_amount": total_interim_amount,
+            "total_balance_amount": total_balance_amount,
             "total_uncollected_amount": sum(
                 p["uncollected_amount"] for p in projects
             ),
@@ -572,12 +614,7 @@ class SalesService:
             "inspection_status_amounts": dict(inspection_status_amounts),
             "filters": filters,
             "metric_summary": metric_summary,
-            "metric_definitions": {
-                "total_business_amount": "Sum of business_amount across filtered projects.",
-                "total_uncollected_amount": "Sum of all unpaid installment amounts across filtered projects, regardless of due date.",
-                "total_expected_collection_amount": "Sum of unpaid installment amounts whose due_date falls within the requested temporal scope. If no temporal scope is provided, includes all unpaid scheduled installments with a due date.",
-                "total_overdue_amount": "Sum of unpaid installment amounts whose due_date is before today.",
-            },
+            "metric_definitions": SUMMARY_METRIC_DEFINITIONS,
         }
 
     def get_projects_by_stage(
@@ -1107,7 +1144,7 @@ class SalesService:
         display_fields: list[str] | None = None,
         sort_field: str | None = None,
         sort_direction: str | None = None,
-        top: int = 20,
+        top: int | None = None,
     ):
         projects = self._projects(hostname, site_path, list_name, 500)
         requested_fields = list(dict.fromkeys(requested_fields or []))
@@ -1157,7 +1194,7 @@ class SalesService:
                 key=lambda project: self._to_number(project.get("business_amount")),
                 reverse=reverse,
             )
-        elif sort_field in allowed_date_fields:
+        elif sort_field in SALES_DATE_FIELDS:
             matched = sorted(
                 matched,
                 key=lambda project: (
@@ -1192,7 +1229,7 @@ class SalesService:
             owner_counts[owner] += 1
             owner_amounts[owner] += self._to_number(project.get("business_amount"))
 
-        returned_projects = matched[:top]
+        returned_projects = matched[:top] if top is not None else matched
         return {
             "keyword": keyword,
             "count": len(matched),

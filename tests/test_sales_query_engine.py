@@ -292,6 +292,92 @@ def test_query_sales_projects_can_filter_by_date_and_sort_by_business_amount():
     assert result["filters"]["date_field"] == "proposal_due_date"
 
 
+def test_query_sales_projects_can_sort_by_date_field():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "LATE",
+            "project_name": "Late proposal",
+            "proposal_due_date": "2026-07-09",
+            "business_amount": 100,
+        },
+        {
+            "project_id": "EARLY",
+            "project_name": "Early proposal",
+            "proposal_due_date": "2026-07-04",
+            "business_amount": 300,
+        },
+    ]
+
+    result = service.query_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        sort_field="proposal_due_date",
+        sort_direction="asc",
+        top=10,
+    )
+
+    assert [project["project_id"] for project in result["projects"]] == ["EARLY", "LATE"]
+    assert result["sort_field"] == "proposal_due_date"
+
+
+def test_query_sales_projects_returns_all_matches_when_top_is_not_set():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": f"PROJECT-{index:02d}",
+            "project_name": f"Project {index:02d}",
+            "business_amount": index,
+        }
+        for index in range(12)
+    ]
+
+    result = service.query_sales_projects(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+    )
+
+    assert result["count"] == 12
+    assert result["returned_count"] == 12
+    assert len(result["projects"]) == 12
+
+
+def test_get_sales_summary_supports_balance_amount_metric():
+    service = SalesService("test-token")
+    service._projects = lambda *args, **kwargs: [
+        {
+            "project_id": "A",
+            "project_name": "A",
+            "business_amount": 100,
+            "balance_amount": 40,
+            "uncollected_amount": 0,
+            "collection_schedules": [],
+        },
+        {
+            "project_id": "B",
+            "project_name": "B",
+            "business_amount": 200,
+            "balance_amount": 70,
+            "uncollected_amount": 0,
+            "collection_schedules": [],
+        },
+    ]
+
+    result = service.get_sales_summary(
+        hostname="host",
+        site_path="/sites/AI",
+        list_name="List",
+        metric="balance_amount",
+        aggregation="sum",
+    )
+
+    assert result["total_balance_amount"] == 110
+    assert result["metric_summary"]["metric"] == "balance_amount"
+    assert result["metric_summary"]["value"] == 110
+
+
 def test_resolve_sales_project_exact_and_fuzzy_candidates():
     service = SalesService("test-token")
     service._projects = lambda *args, **kwargs: [

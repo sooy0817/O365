@@ -1,9 +1,90 @@
+import asyncio
 import json
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.observability.langfuse_tracing import get_langchain_config
+
+
+def is_rate_limit_error(exc: Exception) -> bool:
+    if getattr(exc, "status_code", None) == 429:
+        return True
+    if getattr(exc, "code", None) in {"rate_limit_exceeded", "rate_limited"}:
+        return True
+    name = exc.__class__.__name__.casefold()
+    text = str(exc).casefold()
+    return "ratelimit" in name or "rate limit" in text or "rate_limit" in text
+
+
+def _retry_delay_seconds(exc: Exception, attempt: int) -> float:
+    retry_after = getattr(exc, "retry_after", None)
+    if retry_after is not None:
+        try:
+            return max(float(retry_after), 0.0)
+        except (TypeError, ValueError):
+            pass
+
+    text = str(exc)
+    match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*ms", text, re.IGNORECASE)
+    if match:
+        return max(float(match.group(1)) / 1000.0, 0.0)
+    match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", text, re.IGNORECASE)
+    if match:
+        return max(float(match.group(1)), 0.0)
+
+    return min(0.5 * (2 ** attempt), 4.0)
+
+
+async def _ainvoke_with_rate_limit_retry(
+    classifier: Any,
+    messages: list[tuple[str, str]],
+    *,
+    config: dict[str, Any],
+    max_attempts: int = 3,
+) -> Any:
+    for attempt in range(max_attempts):
+        try:
+            return await classifier.ainvoke(messages, config=config)
+        except Exception as exc:
+            if not is_rate_limit_error(exc) or attempt >= max_attempts - 1:
+                raise
+            await asyncio.sleep(_retry_delay_seconds(exc, attempt))
+
+    raise RuntimeError("unreachable rate-limit retry state")
+
+
+class SalesMeaningFrame(BaseModel):
+    subject_frame: dict[str, Any] = Field(default_factory=dict)
+    operation_frame: dict[str, Any] = Field(default_factory=dict)
+    event_frame: dict[str, Any] = Field(default_factory=dict)
+    ordering_frame: dict[str, Any] = Field(default_factory=dict)
+    grouping_frame: dict[str, Any] = Field(default_factory=dict)
+    aggregation_frame: dict[str, Any] = Field(default_factory=dict)
+    ranking_frame: dict[str, Any] = Field(default_factory=dict)
+    temporal_semantics: dict[str, Any] = Field(default_factory=dict)
+    field_frame: dict[str, Any] = Field(default_factory=dict)
+    interpretation: str | None = None
+    ambiguities: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    reason: str
+
+    @field_validator(
+        "subject_frame",
+        "operation_frame",
+        "event_frame",
+        "ordering_frame",
+        "grouping_frame",
+        "aggregation_frame",
+        "ranking_frame",
+        "temporal_semantics",
+        "field_frame",
+        mode="before",
+    )
+    @classmethod
+    def normalize_dicts(cls, value):
+        return value or {}
 
 
 class SalesIntentPlan(BaseModel):
@@ -41,10 +122,27 @@ class SalesIntentPlan(BaseModel):
     aggregation_frame: dict[str, Any] = Field(default_factory=dict)
     ranking_frame: dict[str, Any] = Field(default_factory=dict)
     temporal_semantics: dict[str, Any] = Field(default_factory=dict)
+    field_frame: dict[str, Any] = Field(default_factory=dict)
     interpretation: str | None = None
     ambiguities: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     reason: str
+
+    @field_validator(
+        "subject_frame",
+        "operation_frame",
+        "event_frame",
+        "ordering_frame",
+        "grouping_frame",
+        "aggregation_frame",
+        "ranking_frame",
+        "temporal_semantics",
+        "field_frame",
+        mode="before",
+    )
+    @classmethod
+    def normalize_dicts(cls, value):
+        return value or {}
 
 
 class SalesPlanCritique(BaseModel):
@@ -61,120 +159,52 @@ def build_sales_intent_prompt(planning_context: dict[str, Any]) -> str:
     context_json = json.dumps(planning_context, ensure_ascii=False, default=str)
 
     return f"""
-당신은 영업 질문의 의도를 분류하는 Sales Intent Planner입니다.
+You are the Sales Question Understanding node.
 
-실행 맥락:
+Execution context:
 {context_json}
 
-반드시 SalesIntentPlan 구조로만 답하세요.
-tool 이름은 고르지 마세요.
+Return only SalesMeaningFrame. Do not return response_shape, intent,
+response_mode, or tool_name.
 
-intent 값:
-- project_list
-- summary
-- group_summary
-- project_field
-- recommendation
-- clarification
-- unknown
+Responsibilities:
+- Extract meaning frames only.
+- Do not decide whether the answer is project_list, group_summary, summary,
+  project_field, recommendation, or clarification.
+- Do not choose tools.
 
-response_mode 값:
-- list
-- summary
-- group_summary
-- detail
-- recommendation
-- clarification
+Meaning frames:
+- interpretation: short business-language paraphrase.
+- subject_frame: target entity and granularity. Example:
+  {{"entity":"project","granularity":"row"}}.
+- operation_frame: semantic operation only. Examples:
+  {{"type":"list"}}, {{"type":"sort"}}, {{"type":"aggregate"}}, {{"type":"group"}}.
+- event_frame: business event/state and date basis. Example:
+  {{"event_type":"proposal_due","date_basis":"proposal_due_date"}}.
+- temporal_semantics: time meaning. Example:
+  {{"kind":"range","period":"next_week"}}.
+- ordering_frame: row ordering only. Example:
+  {{"field":"business_amount","direction":"desc"}}.
+- grouping_frame: explicit grouping dimensions only. Example:
+  {{"dimensions":["owner_name"]}}.
+- aggregation_frame: explicit aggregate function/metric only. Example:
+  {{"function":"sum","metric":"business_amount"}}.
+- ranking_frame: compatibility ranking hints such as latest/top N. Example:
+  {{"rank_type":"latest","date_basis":"contract_date","sort_direction":"desc","top":5}}.
+- field_frame: single-project field lookup only. Example:
+  {{"project_name_candidate":"A project","fields":["business_amount"]}}.
 
-판단 규칙:
-- 사용자가 원하는 반환 형태를 우선 판단합니다.
-- 합계, 총액, 평균, 비율, 건수, 금액을 묻는 경우 summary일 가능성이 높습니다.
-- 목록, 모두 보여줘, 어떤 사업들이 있는지처럼 복수 결과를 요구하면 project_list일 가능성이 높습니다.
-- 담당자별, 부서별, 상태별, 날짜별처럼 기준별 집계를 요구하면 group_summary일 가능성이 높습니다.
-- 특정 사업 하나의 금액, 일정, 담당자, 상태 같은 세부 정보를 물으면 project_field입니다.
-- 추천, 우선순위, 위험한 사업 같은 판단 요청은 recommendation입니다.
-- 실행에 필요한 필수 기준이 부족하면 clarification입니다.
-- 모호하면 intent="clarification", response_mode="clarification"으로 둡니다.
-
-예시:
-사용자: 진행중이면서 1억 이상인 사업 보여줘
-반환:
-{{
-  "response_shape": "project_list",
-  "intent": "project_list",
-  "response_mode": "list",
-  "ambiguities": [],
-  "confidence": 0.9,
-  "reason": "조건에 맞는 사업 목록 조회 요청입니다."
-}}
-
-사용자: 담당자별 매출 보여줘
-반환:
-{{
-  "response_shape": "group_summary",
-  "intent": "group_summary",
-  "response_mode": "group_summary",
-  "ambiguities": [],
-  "confidence": 0.9,
-  "reason": "담당자 기준 집계 요청입니다."
-}}
-
-사용자: 이번 주 마감 사업 보여줘
-반환:
-{{
-  "response_shape": "clarification",
-  "intent": "clarification",
-  "response_mode": "clarification",
-  "ambiguities": ["어떤 날짜 기준의 마감인지 불명확합니다."],
-  "confidence": 0.75,
-  "reason": "기간은 있지만 날짜 기준이 불명확합니다."
-}}
-""".strip() + """
-
-General boundary rules:
-- Sorted or ranked project rows are project_list, not group_summary.
-- group_summary requires an explicit grouping dimension such as owner,
-  department, status, stage, date, customer, or an explicit grouped/aggregate
-  request.
-- Words like "정리해줘", "기준", "순", "상위", and "top" are not enough by themselves
-  to infer group_summary.
-Natural language understanding frame:
-- Fill interpretation with a short business-language paraphrase of what the
-  user wants before choosing any tool.
-- Fill subject_frame first. Use {"entity":"project","granularity":"row"} when
-  the user wants individual projects, and use granularity="group" only when a
-  grouping dimension is explicitly requested.
-- Fill operation_frame independently from surface verbs. Use type="list" for
-  filtered rows, type="sort" for ordered rows, type="aggregate" for totals,
-  counts, averages, ratios, min, or max, and type="group" for grouped output.
-- Fill event_frame with the business event/state implied by the wording.
-  Example: "contracted projects" means
-  {"event_type":"contracted","status_filter":{"contract_status":"완료"},"date_basis":"contract_date"}.
-- Fill ordering_frame for row ordering. Example:
-  {"field":"business_amount","direction":"desc"} for largest business amount.
-- Fill grouping_frame only for explicit grouped dimensions such as owner,
-  department, customer, status, stage, or date. Example:
-  {"dimensions":["owner_name"]}.
-- Fill aggregation_frame only for aggregate metrics such as total, count,
-  average, ratio, max, or min. Example:
-  {"function":"sum","metric":"business_amount"}.
-- Do not infer group_summary from a vague verb alone. group_summary requires
-  grouping_frame or aggregation_frame evidence.
-- Fill ranking_frame for "recent/latest/top N" row requests.
-  Example: "latest 5 contracted projects" means
-  {"rank_type":"latest","date_basis":"contract_date","sort_direction":"desc","top":5}.
-- For amount ranking such as "사업금액 큰 순", fill
-  {"rank_type":"largest","sort_field":"business_amount","sort_direction":"desc"}.
-  This is still a project_list unless the user explicitly asks for grouping.
-- Fill temporal_semantics with the meaning of time expressions.
-  Use {"kind":"range"} for "today's contracts", "this month", and explicit
-  date ranges. Use {"kind":"as_of","anchor":"today"} for "as of today/currently"
-  when combined with latest/recent/ranked rows.
+Important:
+- A request with ordering_frame and no grouping_frame/aggregation_frame is a
+  row-level meaning, but do not emit project_list here.
+- Phrases like "organize" or "summarize" are not enough to create
+  grouping_frame or aggregation_frame.
 - "recent/latest + N rows" is ranking and limiting. It is not by itself a
   request for this month, last month, this year, or a start date.
 - "as of today + latest/recent + N rows" should become an upper-bound concept,
   not a one-day range.
 """.strip()
+
 
 
 def build_sales_plan_critique_prompt(planning_context: dict[str, Any]) -> str:
@@ -211,7 +241,7 @@ Important:
   again unless the evidence is conflicting.
 - If evidence.slot_frame.requested_fields already contains a concrete date field, usually treat
   that as sufficient date-basis evidence.
-- If the user asks for plural results such as "사업들", "목록", or "모두 보여줘", prefer
+- If the user asks for plural results such as "?ъ뾽??, "紐⑸줉", or "紐⑤몢 蹂댁뿬以?, prefer
   a list-style hypothesis over a single-project detail hypothesis unless the evidence strongly
   points to one specific project.
 
@@ -223,12 +253,23 @@ def _frame_has_value(frame: dict[str, Any], keys: tuple[str, ...]) -> bool:
     return any(frame.get(key) not in (None, "", []) for key in keys)
 
 
-def canonicalize_sales_intent_plan(plan: SalesIntentPlan) -> SalesIntentPlan:
-    data = plan.model_dump()
+def canonicalize_sales_intent_plan(
+    plan: SalesIntentPlan | SalesMeaningFrame | dict[str, Any],
+) -> SalesIntentPlan:
+    if isinstance(plan, SalesIntentPlan):
+        data = plan.model_dump()
+    elif isinstance(plan, SalesMeaningFrame):
+        data = plan.model_dump()
+    else:
+        data = dict(plan or {})
+
     ordering_frame = dict(data.get("ordering_frame") or {})
     ranking_frame = dict(data.get("ranking_frame") or {})
     grouping_frame = dict(data.get("grouping_frame") or {})
     aggregation_frame = dict(data.get("aggregation_frame") or {})
+    field_frame = dict(data.get("field_frame") or {})
+    operation_frame = dict(data.get("operation_frame") or {})
+    subject_frame = dict(data.get("subject_frame") or {})
 
     has_ordering = _frame_has_value(
         ordering_frame,
@@ -245,8 +286,38 @@ def canonicalize_sales_intent_plan(plan: SalesIntentPlan) -> SalesIntentPlan:
         aggregation_frame,
         ("function", "metric", "metrics", "measure"),
     )
+    has_field_lookup_target = _frame_has_value(
+        field_frame,
+        ("project_name", "project_name_candidate"),
+    )
+    has_requested_fields = _frame_has_value(
+        field_frame,
+        ("fields", "requested_fields"),
+    )
+    has_field_lookup = has_field_lookup_target and has_requested_fields
+    operation_type = str(operation_frame.get("type") or "").strip().casefold()
+    granularity = str(subject_frame.get("granularity") or "").strip().casefold()
 
-    if has_ordering and not has_grouping and not has_aggregation:
+    data.setdefault("response_shape", "unknown")
+    data.setdefault("intent", "unknown")
+    data.setdefault("response_mode", "clarification")
+
+    if has_field_lookup or (
+        operation_type in {"field_lookup", "lookup_field", "detail"}
+        and has_field_lookup_target
+    ):
+        data["response_shape"] = "project_field"
+        data["intent"] = "project_field"
+        data["response_mode"] = "detail"
+    elif has_grouping:
+        data["response_shape"] = "group_summary"
+        data["intent"] = "group_summary"
+        data["response_mode"] = "group_summary"
+    elif has_aggregation:
+        data["response_shape"] = "summary"
+        data["intent"] = "summary"
+        data["response_mode"] = "summary"
+    elif has_ordering and not has_grouping and not has_aggregation:
         if not data.get("subject_frame"):
             data["subject_frame"] = {
                 "entity": "project",
@@ -258,15 +329,14 @@ def canonicalize_sales_intent_plan(plan: SalesIntentPlan) -> SalesIntentPlan:
         data["response_shape"] = "project_list"
         data["intent"] = "project_list"
         data["response_mode"] = "list"
-
-    if (has_grouping or has_aggregation) and data.get("response_shape") == "project_list":
-        data["response_shape"] = "group_summary"
-        data["intent"] = "group_summary"
-        data["response_mode"] = "group_summary"
-        if not data.get("operation_frame"):
-            data["operation_frame"] = {
-                "type": "group" if has_grouping else "aggregate"
-            }
+    elif granularity in {"row", "record", "item", "project"} or operation_type in {"list", "filter"}:
+        data["response_shape"] = "project_list"
+        data["intent"] = "project_list"
+        data["response_mode"] = "list"
+    elif data.get("ambiguities"):
+        data["response_shape"] = "clarification"
+        data["intent"] = "clarification"
+        data["response_mode"] = "clarification"
 
     return SalesIntentPlan.model_validate(data)
 
@@ -274,7 +344,7 @@ def canonicalize_sales_intent_plan(plan: SalesIntentPlan) -> SalesIntentPlan:
 class SalesSemanticIntentPlanner:
     def __init__(self, llm: Any):
         self.classifier = llm.with_structured_output(
-            SalesIntentPlan,
+            SalesMeaningFrame,
             method="function_calling",
         )
 
@@ -282,8 +352,9 @@ class SalesSemanticIntentPlanner:
         self,
         user_message: str,
         planning_context: dict[str, Any],
-    ) -> SalesIntentPlan:
-        result = await self.classifier.ainvoke(
+    ) -> SalesMeaningFrame:
+        result = await _ainvoke_with_rate_limit_retry(
+            self.classifier,
             [
                 ("system", build_sales_intent_prompt(planning_context)),
                 ("user", user_message),
@@ -294,10 +365,10 @@ class SalesSemanticIntentPlanner:
             ),
         )
 
-        if isinstance(result, SalesIntentPlan):
-            return canonicalize_sales_intent_plan(result)
+        if isinstance(result, SalesMeaningFrame):
+            return result
 
-        return canonicalize_sales_intent_plan(SalesIntentPlan.model_validate(result))
+        return SalesMeaningFrame.model_validate(result)
 
 
 class SalesSemanticPlanCritic:
@@ -314,7 +385,8 @@ class SalesSemanticPlanCritic:
         planning_context: dict[str, Any],
         evidence: dict[str, Any],
     ) -> SalesPlanCritique:
-        result = await self.classifier.ainvoke(
+        result = await _ainvoke_with_rate_limit_retry(
+            self.classifier,
             [
                 ("system", build_sales_plan_critique_prompt(planning_context)),
                 (

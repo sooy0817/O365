@@ -1,22 +1,10 @@
 # app/agent/domains/sales/question_models.py
 
-from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.agent.contracts import ClarificationOption
-
-
-class SalesQuestionResponseShape(str, Enum):
-    DIRECT_METRIC_ANSWER = "direct_metric_answer"
-    PROJECT_FIELD_ANSWER = "project_field_answer"
-    PROJECT_LIST = "project_list"
-    SUMMARY = "summary"
-    GROUP_SUMMARY = "group_summary"
-    RECOMMENDATION = "recommendation"
-    CLARIFICATION = "clarification"
-    UNKNOWN = "unknown"
 
 
 class SalesMetricSpec(BaseModel):
@@ -27,21 +15,34 @@ class SalesMetricSpec(BaseModel):
 
 
 class SalesQuestionUnderstanding(BaseModel):
-    response_shape: SalesQuestionResponseShape = SalesQuestionResponseShape.UNKNOWN
+    interpretation: str | None = None
+    subject_frame: dict[str, Any] = Field(default_factory=dict)
+    operation_frame: dict[str, Any] = Field(default_factory=dict)
+    event_frame: dict[str, Any] = Field(default_factory=dict)
+    ordering_frame: dict[str, Any] = Field(default_factory=dict)
+    grouping_frame: dict[str, Any] = Field(default_factory=dict)
+    aggregation_frame: dict[str, Any] = Field(default_factory=dict)
+    field_frame: dict[str, Any] = Field(default_factory=dict)
+    temporal_semantics: dict[str, Any] = Field(default_factory=dict)
     metric: SalesMetricSpec = Field(default_factory=SalesMetricSpec)
-    project_name_candidate: str | None = None
-    requested_fields: list[str] = Field(default_factory=list)
     filters: dict[str, Any] = Field(default_factory=dict)
     temporal_scope: dict[str, Any] = Field(default_factory=dict)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     reason: str = ""
 
-    @field_validator("requested_fields", mode="before")
-    @classmethod
-    def normalize_requested_fields(cls, value):
-        return value or []
-
-    @field_validator("filters", "temporal_scope", mode="before")
+    @field_validator(
+        "subject_frame",
+        "operation_frame",
+        "event_frame",
+        "ordering_frame",
+        "grouping_frame",
+        "aggregation_frame",
+        "field_frame",
+        "temporal_semantics",
+        "filters",
+        "temporal_scope",
+        mode="before",
+    )
     @classmethod
     def normalize_dicts(cls, value):
         return value or {}

@@ -21,6 +21,30 @@ PERIOD_LABELS = {
     "next_year": "내년",
 }
 
+WEEKDAY_INDEXES = {
+    "\uc6d4\uc694\uc77c": 0,
+    "\ud654\uc694\uc77c": 1,
+    "\uc218\uc694\uc77c": 2,
+    "\ubaa9\uc694\uc77c": 3,
+    "\uae08\uc694\uc77c": 4,
+    "\ud1a0\uc694\uc77c": 5,
+    "\uc77c\uc694\uc77c": 6,
+    "monday": 0,
+    "mon": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "thursday": 3,
+    "thu": 3,
+    "friday": 4,
+    "fri": 4,
+    "saturday": 5,
+    "sat": 5,
+    "sunday": 6,
+    "sun": 6,
+}
+
 
 class SalesTemporalResolver:
     """Normalize sales temporal slots into executable date ranges."""
@@ -36,6 +60,16 @@ class SalesTemporalResolver:
         }
         if not scope:
             return {}
+
+        all_time_scope = self._extract_all_time_scope(scope)
+        if all_time_scope:
+            return all_time_scope
+
+        if scope.get("all_time") is True:
+            return {
+                "all_time": True,
+                "period_label": str(scope.get("period_label") or "\uc804\uccb4 \uae30\uac04"),
+            }
 
         date_from = scope.get("date_from")
         date_to = scope.get("date_to")
@@ -59,6 +93,11 @@ class SalesTemporalResolver:
 
         year_quarter = self._extract_year_quarter(scope)
         year_month = self._extract_year_month(scope)
+        weekday_scope = self._extract_weekday_scope(scope, today)
+        if weekday_scope:
+            scope.pop("period", None)
+            scope.update(weekday_scope)
+            return scope
         if year_quarter:
             year, quarter, explicit_year = year_quarter
             start, end = self._fixed_quarter_range(year, quarter)
@@ -82,6 +121,93 @@ class SalesTemporalResolver:
                 scope["period_label"] = label
 
         return scope
+
+    @staticmethod
+    def _extract_all_time_scope(scope: dict[str, Any]) -> dict[str, Any]:
+        raw_expression = "".join(str(scope.get("raw_expression") or "").split()).casefold()
+        if not raw_expression:
+            return {}
+        cues = (
+            "\uc804\uccb4",
+            "\uc804\uccb4\uae30\uac04",
+            "\uc804\uccb4\ub9ac\uc2a4\ud2b8",
+            "\ubaa8\ub450",
+            "\ubaa8\ub450\ub2e4",
+            "\ub2e4\ubcf4",
+            "\ub2e4\ubcf4\uc5ec",
+            "\ub2e4\ubcf4\uc5ec\uc918",
+            "alltime",
+            "fullperiod",
+            "entireperiod",
+        )
+        if any(cue in raw_expression for cue in cues):
+            return {
+                "all_time": True,
+                "period_label": "\uc804\uccb4 \uae30\uac04",
+            }
+        return {}
+
+    def _extract_weekday_scope(
+        self,
+        scope: dict[str, Any],
+        today: date,
+    ) -> dict[str, Any] | None:
+        raw_values = [
+            scope.get("raw_expression"),
+            scope.get("temporal_hint"),
+            scope.get("period_label"),
+        ]
+        text = "".join(
+            str(value)
+            for value in raw_values
+            if value not in (None, "")
+        ).casefold()
+        text = "".join(text.split())
+        if not text:
+            return None
+
+        weekday_index: int | None = None
+        for label, index in sorted(WEEKDAY_INDEXES.items(), key=lambda item: len(item[0]), reverse=True):
+            if label in text:
+                weekday_index = index
+                break
+        if weekday_index is None:
+            return None
+
+        week_start = today - timedelta(days=today.weekday())
+        if any(cue in text for cue in ("\ub2e4\ub2e4\uc74c\uc8fc", "weekafter next")):
+            target = week_start + timedelta(days=14 + weekday_index)
+        elif any(cue in text for cue in ("\ub2e4\uc74c\uc8fc", "\ucc28\uc8fc", "nextweek")):
+            target = week_start + timedelta(days=7 + weekday_index)
+        elif any(cue in text for cue in ("\uc774\ubc88\uc8fc", "\uae08\uc8fc", "thisweek")):
+            target = week_start + timedelta(days=weekday_index)
+        elif any(cue in text for cue in ("\ub2e4\uc74c", "next")):
+            days_ahead = (weekday_index - today.weekday()) % 7
+            if days_ahead == 0:
+                days_ahead = 7
+            target = today + timedelta(days=days_ahead)
+        else:
+            days_ahead = weekday_index - today.weekday()
+            if days_ahead < 0:
+                days_ahead += 7
+            target = today + timedelta(days=days_ahead)
+
+        target_text = target.isoformat()
+        if any(cue in text for cue in ("\uae4c\uc9c0", "\uc804\uae4c\uc9c0", "until", "by")):
+            return {
+                "date_to": target_text,
+                "period_label": f"~{target_text}",
+            }
+        if any(cue in text for cue in ("\ubd80\ud130", "from")):
+            return {
+                "date_from": target_text,
+                "period_label": f"{target_text}~",
+            }
+        return {
+            "date_from": target_text,
+            "date_to": target_text,
+            "period_label": target_text,
+        }
 
     def _today(self) -> date:
         return datetime.now(ZoneInfo(self.timezone)).date()

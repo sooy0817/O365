@@ -25,7 +25,6 @@ from app.agent.domains.sales.execution_plan import (
 )
 
 from app.agent.domains.sales.question_models import (
-    SalesQuestionResponseShape,
     SalesMetricSpec,
     SalesQuestionUnderstanding,
     SalesAmbiguityReview,
@@ -52,49 +51,38 @@ def build_sales_question_understanding_prompt(planning_context: dict[str, Any]) 
 실행 환경:
 {context_json}
 
-목표:
-- 사용자가 원하는 응답 형태(response_shape)를 판단한다.
-- 특정 사업의 특정 값을 묻는 경우 project_name_candidate와 requested_fields를 추출한다.
-- 기간/상태/금액 조건 기반 목록 조회는 project_list로 둔다.
+책임:
+- 이 노드는 최종 intent, response mode, tool을 결정하지 않는다.
+- 사용자의 자연어를 아래 meaning frame으로만 분해한다.
 - 실제 사업명이 존재하는지는 판단하지 않는다. 사업명 검증은 이후 resolver가 수행한다.
+- 목록/집계/요약 여부의 최종 결정은 semantic canonicalizer가 수행한다.
 
-response_shape 기준:
-- direct_metric_answer: 사용자가 사업 목록이 아니라 숫자/금액/건수 같은 하나의 지표 값을 직접 묻는 질문
-- project_field_answer: 특정 사업 후보 하나의 특정 필드 값을 묻는 질문
-- project_list: 기간/상태/금액/담당자 등 조건에 맞는 여러 사업을 묻는 질문
-- summary: 전체 또는 조건 범위의 종합 요약을 묻는 질문
-- group_summary: 담당자/부서/상태/날짜 등 기준으로 묶어서 보는 질문
-- recommendation: 추천/챙길 일/후속 조치 요청
-- clarification: 질문만으로 필수 기준이 부족한 경우
-- unknown: 판단 어려움
+채워야 할 meaning frame:
+- interpretation: 사용자가 원하는 것을 업무 언어로 짧게 풀어쓴다.
+- subject_frame: 대상과 입도. 예: {"entity":"project","granularity":"row"}.
+- operation_frame: 의미상 작업. 예: {"type":"list"}, {"type":"sort"}, {"type":"aggregate"}, {"type":"group"}.
+- event_frame: 업무 이벤트/상태와 날짜 기준. 예: {"event_type":"proposal_due","date_basis":"proposal_due_date"}.
+- temporal_semantics: 기간 의미. 예: {"kind":"range","period":"next_week"}.
+- ordering_frame: row 정렬 의미. 예: {"field":"business_amount","direction":"desc"}.
+- grouping_frame: 명시적인 그룹 기준만. 예: {"dimensions":["owner_name"]}.
+- aggregation_frame: 명시적인 집계 함수/지표만. 예: {"function":"sum","metric":"business_amount"}.
+- field_frame: 특정 사업의 특정 필드 조회만. 예: {"project_name_candidate":"A project","fields":["business_amount"]}.
 
-requested_fields 예시:
+필드 매핑 예시:
 - 사업금액/금액/매출액 -> business_amount
 - 입찰마감/입찰마감일 -> bid_due_date
 - 제안서 제출/제안서 제출일 -> proposal_due_date
 - 계약 예정/계약예정일 -> contract_due_date
 - 착수 예정/착수예정일 -> start_due_date
 - 프로젝트 종료/종료일 -> project_end_date
-- 선금/선금액 -> advance_amount
-- 중도금/중도금액 -> interim_amount
-- 잔금/잔금액 -> balance_amount
 - 담당자 -> owner_name
 - 부서 -> department
-- 계약상태 -> contract_status
-- 수금상태 -> collection_status
-- 검수상태 -> inspection_status
-
-metric 구조:
-- category: collection, contract, business_amount, profit, unpaid, count, unknown 중 의미상 가까운 축
-- target: expected_amount, completed_amount, overdue_amount, total_amount, average_amount, project_count, unknown 중 가까운 축
-- aggregation: sum, avg, count, max, min, none 중 하나
-- timing: 예정/예상 성격이면 expected, 이미 발생/완료된 성격이면 completed, 연체/미수 성격이면 overdue, 불명확하면 unknown
 
 주의:
-- project_name_candidate는 사용자가 말한 사업명 후보를 원문에 가깝게 추출한다.
-- 수금/회수/받을 돈/입금처럼 돈을 받는 행위에 대한 질문은 collection category로 본다.
-- 계약/계약 예정 금액처럼 계약 기준 금액은 contract category로 본다.
-- 사업금액/매출 규모/총액처럼 사업 자체의 금액은 business_amount category로 본다.
+- ordering_frame이 있고 grouping_frame/aggregation_frame이 없으면 row-level 의미로만 남긴다.
+- "정리", "요약" 같은 모호한 동사만으로 grouping_frame이나 aggregation_frame을 만들지 않는다.
+- 수금/회수/받을 돈/입금처럼 돈을 받는 행위는 metric.category="collection"으로 볼 수 있다.
+- 사업금액/매출 규모/총액처럼 사업 자체의 금액은 ordering_frame 또는 metric.category="business_amount"로 표현한다.
 """
 
 
@@ -443,15 +431,40 @@ arguments_patch에는 query_sales_projects 또는 get_sales_summary에 바로 �
     ) -> SalesExecutionPlan:
         if understanding is None:
             return decision
-        if (
-            understanding.response_shape
-            != SalesQuestionResponseShape.PROJECT_FIELD_ANSWER
-        ):
+
+        field_frame = dict(understanding.field_frame or {})
+        project_name = (
+            field_frame.get("project_name_candidate")
+            or field_frame.get("project_name")
+            or ""
+        )
+        project_name = str(project_name).strip()
+        requested_fields = list(
+            dict.fromkeys(
+                field_frame.get("fields")
+                or field_frame.get("requested_fields")
+                or []
+            )
+        )
+
+        if not project_name or not requested_fields:
             return decision
 
-        project_name = (understanding.project_name_candidate or "").strip()
-        requested_fields = list(dict.fromkeys(understanding.requested_fields or []))
-        if not project_name or not requested_fields:
+        if understanding.grouping_frame or understanding.aggregation_frame:
+            return decision
+
+        subject_frame = dict(understanding.subject_frame or {})
+        operation_frame = dict(understanding.operation_frame or {})
+        granularity = str(subject_frame.get("granularity") or "").strip().casefold()
+        operation_type = str(operation_frame.get("type") or "").strip().casefold()
+        has_field_lookup_frame = bool(field_frame)
+
+        if not (
+            has_field_lookup_frame
+            or operation_type in {"field_lookup", "lookup_field", "detail"}
+        ):
+            return decision
+        if granularity in {"row", "group"} and not has_field_lookup_frame:
             return decision
 
         decision.status = SalesPlanStatus.READY

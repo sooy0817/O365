@@ -5,7 +5,6 @@ from app.agent.domains.sales.tool_router import (
     SalesExecutionIntent,
     SalesExecutionPlan,
     SalesPlanStatus,
-    SalesQuestionResponseShape,
     SalesQuestionUnderstanding,
     SalesResponseMode,
     SalesToolName,
@@ -416,9 +415,11 @@ class SalesToolRouterTests(unittest.TestCase):
             reason="LLM plan selected keyword search.",
         )
         understanding = SalesQuestionUnderstanding(
-            response_shape=SalesQuestionResponseShape.PROJECT_FIELD_ANSWER,
-            project_name_candidate="누리소프트 SI사업",
-            requested_fields=["business_amount"],
+            field_frame={
+                "project_name_candidate": "누리소프트 SI사업",
+                "fields": ["business_amount"],
+            },
+            operation_frame={"type": "field_lookup"},
             confidence=0.9,
             reason="특정 사업의 사업금액을 묻는 질문",
         )
@@ -443,8 +444,8 @@ class SalesToolRouterTests(unittest.TestCase):
             reason="기간 조건 목록 조회",
         )
         understanding = SalesQuestionUnderstanding(
-            response_shape=SalesQuestionResponseShape.PROJECT_LIST,
-            requested_fields=["bid_due_date"],
+            subject_frame={"entity": "project", "granularity": "row"},
+            operation_frame={"type": "list"},
             temporal_scope={"within_days": 3},
             confidence=0.9,
             reason="3일 내 입찰 마감 사업 목록",

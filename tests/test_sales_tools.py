@@ -59,6 +59,17 @@ class SalesToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeSalesService.captured_query_kwargs["installment_type"], "advance")
         self.assertTrue(FakeSalesService.captured_query_kwargs["uncollected_only"])
 
+    async def test_query_sales_projects_tool_does_not_cap_results_by_default(self):
+        sales_tools = importlib.import_module("app.agent.tools.sales_tools")
+        with patch.object(sales_tools, "SalesService", FakeSalesService):
+            create_sales_tools = sales_tools.create_sales_tools
+
+            tools = create_sales_tools("token")
+            query_tool = next(tool for tool in tools if getattr(tool, "name", None) == "query_sales_projects")
+            await query_tool.ainvoke({"collection_status": "overdue"})
+
+        self.assertIsNone(FakeSalesService.captured_query_kwargs["top"])
+
     async def test_query_sales_projects_tool_adds_uncollected_query_context(self):
         sales_tools = importlib.import_module("app.agent.tools.sales_tools")
         with patch.object(sales_tools, "SalesService", FakeSalesService):
